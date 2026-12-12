@@ -1,0 +1,694 @@
+/* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
+{
+"use strict";
+const APP = "1.0.0", Core = window.Core;
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const ic = d => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const I = {
+  learn: ic('<rect x="3" y="7" width="13" height="14" rx="2"/><path d="M8 3h11a2 2 0 0 1 2 2v12"/>'), find: ic('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>'),
+  x: ic('<path d="M6 6l12 12M18 6L6 18"/>'), prev: ic('<path d="M14.5 5.5L8 12l6.5 6.5"/>'), next: ic('<path d="M9.5 5.5L16 12l-6.5 6.5"/>'), ok: ic('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+  snd: ic('<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>'),
+  mute: ic('<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5"/>'), near: ic('<circle cx="12" cy="12" r="7"/>')
+};
+const KIND = { hira: ["Hiragana", "あ", "hiragana"], kata: ["Katakana", "ア", "katakana"], kanji: ["Kanji", "字", "kanji"], word: ["Words", "語", "words"], phrase: ["Phrases", "話", "phrases"] };
+const SINGULAR = { hira: "hiragana", kata: "katakana", kanji: "kanji", word: "word", phrase: "phrase" };
+const TOPIC = { basic: "Basic", marks: "With marks", combined: "Combined", numbers: "Numbers and time", station: "Station", food: "Restaurant", basics: "Basics", store: "Convenience store", hotel: "Hotel", help: "Getting help" };
+const isKanji = it => it.kind === "kanji";
+const RULE = { long: "Long vowel", gemination: "Small っ (doubled sound)", voicing: "Voicing marks (゛ ゜)", small: "Small kana", particle: "Particle spelling (は is said wa, を is said o)",
+  script: "Wrong script: hiragana and katakana swapped", n: "The ん sound", other: "One kana off", unlisted: "Not in the accepted answers yet" };
+
+/* ---------- state ---------- */
+const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
+const MODES_OK = m => ["mixed", "review", "new", "recall"].includes(m) ? m : "mixed";
+const S = { status: "loading", db: null, items: {}, list: [], cards: {}, cfg: { ...Core.DEFAULTS }, placements: new Set(), sessionsToday: 0,
+  voice: null, quiet: lsGet("lj.quiet") === "1", mode: MODES_OK(lsGet("lj.mode")), F: null, quiz: null, tab: "hira", base: "learn", find: "", set: null, full: false,
+  saving: { failed: false, fatal: null }, contentHash: "", err: "" };
+const today = () => Core.day(new Date());
+const nowIso = () => new Date().toISOString();
+const audioOk = () => !!S.voice && !S.quiet;
+const cardsOf = id => Core.SKILLS[S.items[id].kind].map(s => S.cards[Core.cardId(id, s)]).filter(Boolean);
+const levelOf = id => Core.level(cardsOf(id));
+const taught = () => new Set(Object.values(S.cards).map(c => c.item));
+const ofKind = k => S.list.filter(i => i.kind === k).sort((a, b) => a.order - b.order);
+
+/* ---------- storage: one write at a time per document, retried ---------- */
+const Q = {};
+const pending = () => Object.values(Q).some(e => e.running || e.data);
+function save(path, data) {
+  const e = Q[path] || (Q[path] = {}); e.data = JSON.parse(JSON.stringify(data));
+  if (!e.running) flush(path); paintSave();
+}
+async function flush(path) {
+  const e = Q[path]; e.running = true; let wait = 2000;
+  while (e.data) {
+    const d = e.data; e.data = null;
+    try { await S.db.doc(path).set(d); S.saving.failed = false; }
+    catch (err) {
+      const code = err && err.code;
+      if (code === "quota_exceeded" || code === "invalid_argument" || code === "revoked") { S.saving.fatal = code; break; }
+      if (!e.data) e.data = d; S.saving.failed = true; paintSave();
+      await new Promise(r => setTimeout(r, wait)); wait = Math.min(30000, wait * 2);
+    }
+  }
+  e.running = false; paintSave();
+}
+function paintSave() {
+  const el = $(".saveln"); if (!el) return;
+  const t = S.saving.fatal ? "Progress can't be saved (" + S.saving.fatal + ")." : S.saving.failed ? "Not saved. Retrying…" : pending() ? "Saving…" : "";
+  el.textContent = t; el.classList.toggle("bad", !!(S.saving.fatal || S.saving.failed));
+}
+addEventListener("beforeunload", e => { if (pending()) { e.preventDefault(); e.returnValue = ""; } });
+
+/* ---------- loading ---------- */
+async function boot() {
+  S.status = "loading"; S.err = ""; paint();
+  const slow = setTimeout(() => { if (S.status === "loading") { S.status = "slow"; paint(); } }, 10000);
+  try {
+    if (!window.FSRS) throw { code: "scheduler", message: "The scheduler library did not load." };
+    S.db = window.claude && window.claude.use ? await window.claude.use("db") : null;
+    if (!S.db) { clearTimeout(slow); S.status = "nodb"; paint(); return; }
+    const kinds = Object.keys(KIND), t = today();
+    const [itemSnaps, cardSnaps, cfg, places, sess] = await Promise.all([
+      Promise.all(kinds.map(k => S.db.collection("items").where("kind", "==", k).limit(1000).get())),
+      Promise.all(kinds.map(k => S.db.collection("cards").where("kind", "==", k).limit(1000).get())),
+      S.db.doc("config/schedule").get(), S.db.collection("placements").limit(1000).get(),
+      S.db.collection("sessions").where("day", "==", t).limit(1000).get()]);
+    S.items = {}; S.list = [];
+    for (const snap of itemSnaps) for (const d of snap.docs) { const it = { ...d.data(), id: d.id }; S.items[it.id] = it; S.list.push(it); }
+    S.list.sort((a, b) => a.id < b.id ? -1 : 1);
+    S.cards = {}; for (const snap of cardSnaps) for (const d of snap.docs) S.cards[d.id] = JSON.parse(JSON.stringify(d.data()));
+    if (cfg.exists) S.cfg = { ...Core.DEFAULTS, ...cfg.data() };
+    S.placements = new Set(places.docs.map(d => d.id));
+    S.sessionsToday = sess.size;
+    S.F = window.makeScheduler(window.FSRS, Core, S.cfg);
+    S.contentHash = Core.hash(JSON.stringify(S.list.map(i => [i.id, i.order, i.forms, i.readings, i.en]))).toString(16);
+    clearTimeout(slow);
+    S.status = S.list.length ? "ready" : "empty";
+  } catch (e) { clearTimeout(slow); S.status = "error"; S.err = (e && (e.message || e.code)) || "Unknown error"; }
+  paint(); route();
+}
+
+/* ---------- speech ---------- */
+const findVoice = () => { try { return speechSynthesis.getVoices().find(v => /^ja/i.test(v.lang)) || null; } catch { return null; } };
+S.voice = findVoice();
+try { speechSynthesis.addEventListener("voiceschanged", () => { const had = !!S.voice; S.voice = findVoice(); if (had !== !!S.voice) redraw(); }); } catch { }
+function speak(text, btn) {
+  if (!audioOk()) return;
+  try {
+    const u = new SpeechSynthesisUtterance(text); u.lang = "ja-JP"; u.voice = S.voice; u.rate = .85;
+    const lab = btn && btn.querySelector("span");
+    u.onstart = () => { if (btn) { btn.classList.add("on"); if (lab) lab.textContent = "Playing"; } };
+    u.onend = u.onerror = () => { if (btn) { btn.classList.remove("on"); if (lab) lab.textContent = "Hear it"; } };
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  } catch { }
+}
+const sayText = it => it.readings ? it.readings[0] : it.jp;
+const hearBtn = it => audioOk() ? `<button class="hear" data-a="hear" data-v="${esc(it.id)}">${I.snd}<span>Hear it</span></button>` : "";
+const quietBtn = () => `<button class="quiet" data-a="quiet" aria-pressed="${S.quiet}" aria-label="Quiet mode, ${S.quiet ? "on" : "off"}">${S.quiet ? I.mute : I.snd}<span>${S.quiet ? "Quiet" : "Sound"}</span></button>`;
+
+/* ---------- pieces ---------- */
+const face = (jp, cls = "") => { const n = [...jp].length; return `<div lang="ja" class="big ${n === 1 ? "l" : n < 5 ? "m" : ""} ${cls}">${esc(jp)}</div>`; };
+const bar = lv => `<span class="bar" aria-hidden="true"><i style="width:${lv * 100 / 3}%"></i></span>`;
+const nav = cur => `<nav aria-label="Main">${[["learn", "Learn", I.learn], ["lookup", "Look up", I.find]].map(([v, n, i]) => `<button data-a="nav" data-v="${v}" ${cur === v ? 'aria-current="page"' : ""}>${i}${n}</button>`).join("")}</nav>`;
+const reading = it => isKanji(it) ? it.readings.join("・") : !Core.isKanaKind(it.kind) && it.readings[0] !== Core.stripEnd(it.forms[0]) ? it.readings[0] : "";
+const subline = it => Core.isKanaKind(it.kind) ? it.romaji[0] + ", " + KIND[it.kind][0].toLowerCase() : isKanji(it) ? it.readings.join("・") + " · " + it.en : it.en;
+const row = it => `<button class="row ${it.kind}" data-a="item" data-v="${esc(it.id)}"><span><b lang="ja">${esc(it.jp)}</b><span class="mute sm">${esc(subline(it))}</span></span><span role="img" aria-label="${Core.LEVELS[levelOf(it.id)]}">${bar(levelOf(it.id))}</span></button>`;
+
+/* ---------- Learn ---------- */
+const MODES = { mixed: "Mixed", review: "Review", new: "New", recall: "Recall" };
+const DRILL_N = 20;
+function preview(mode = S.mode, seed = 1) {
+  const now = nowIso(), t = today();
+  if (mode === "recall") { const steps = Core.drill(S.cards, S.items, seed, DRILL_N); return { steps, fresh: [], place: [], reviews: 0, due: 0, drill: true }; }
+  return Core.plan({ list: S.list, items: S.items, cards: S.cards, today: t, now, seed, cfg: S.cfg, audio: audioOk(), placements: [...S.placements], R: c => S.F.R(c, now), mode });
+}
+function nextDue() {
+  const days = Object.values(S.cards).filter(c => c.state !== "suspended" && (c.skill !== "h" || audioOk())).map(Core.dueDay).sort();
+  return days[0];
+}
+const niceDay = d => { const t = today(); if (d <= Core.addDays(t, 1)) return d <= t ? "today" : "tomorrow"; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" }); };
+function learnView() {
+  const head = `<div class="ttl"><h1 tabindex="-1">Learn</h1>${S.status === "ready" ? quietBtn() : ""}</div>`;
+  if (S.status !== "ready") return `<div class="scroll"><div class="pad">${head}${stateCard()}</div></div>${nav("learn")}`;
+  const q = S.quiz && !S.quiz.done ? S.quiz : null;
+  let card;
+  if (q) card = `<section class="next"><h2>${esc(q.name)}, paused</h2><p class="mute">${q.steps.length - q.n} of ${q.steps.length} steps left</p><button class="btn" data-a="resume">Resume</button><button class="btn alt" style="margin-top:8px" data-a="drop">End it here</button></section>`;
+  else {
+    const p = preview(), asks = p.steps.filter(s => s.t === "ask").length, mins = Math.max(1, Math.round(p.steps.length * (p.drill ? 20 : 12) / 60));
+    const unseen = S.list.filter(i => !cardsOf(i.id).length).length, nd = nextDue(), drillable = Core.drillable(S.cards, S.items).length;
+    const what = {
+      mixed: "Reviews that are due, then new items.",
+      review: "Only reviews that are due: keeps what you know from fading.",
+      new: "Only new items: teach, then check each one twice.",
+      recall: "Type the Japanese for things you've learned, weakest first. Builds recall from memory."
+    }[S.mode];
+    const empty = {
+      mixed: nd ? `Nothing due and nothing new. Next review ${niceDay(nd)}.` : "Everything is learned.",
+      review: nd ? `Nothing due. Next review ${niceDay(nd)}.` : "Nothing learned yet to review.",
+      new: "No new items left.",
+      recall: "Learn a few words or kana first."
+    }[S.mode];
+    const counts = p.drill ? `<span><b>${p.steps.length}</b>to recall</span><span><b>${drillable}</b>can be drilled</span>`
+      : `${S.mode === "new" ? "" : `<span><b>${p.reviews}</b>to review</span>`}${S.mode === "review" ? "" : `<span><b>${p.fresh.length}</b>new</span>`}${S.mode === "new" ? `<span><b>${unseen}</b>left to learn</span>` : ""}${p.place.length ? `<span><b>${p.place.length}</b>to check</span>` : ""}`;
+    const label = { mixed: "Start session", review: "Start review", new: "Learn new items", recall: "Start recall drill" }[S.mode];
+    card = `<section class="next"><h2>Next session</h2>
+      <div class="len modes" role="group" aria-label="What to practise">${Object.entries(MODES).map(([v, n]) => `<button data-a="mode" data-v="${v}" aria-pressed="${S.mode === v}">${n}</button>`).join("")}</div>
+      <p class="mute" style="margin-top:10px">${what}</p>
+      ${p.steps.length ? `<p class="sm mute">About ${mins} min, ${asks} questions</p><div class="counts">${counts}</div>
+      ${S.mode !== "new" && p.due > p.reviews ? `<p class="sm mute" style="margin-top:10px">${p.due - p.reviews} more due ${p.due - p.reviews === 1 ? "waits" : "wait"} for the next session.${S.mode === "mixed" && !p.fresh.length ? " New items pause until you catch up." : ""}</p>` : ""}
+      <button class="btn" data-a="start">${label}</button>` : `<p class="sm" style="margin-top:10px">${esc(empty)}</p>`}</section>`;
+  }
+  const tiles = Object.entries(KIND).map(([k, [name, g]]) => {
+    const n = ofKind(k).filter(i => cardsOf(i.id).length).length;
+    return `<button class="tile ${k}" data-a="setup" data-v="${k}" ${n ? "" : "disabled"}><b lang="ja" aria-hidden="true">${g}</b><span><strong>${name}</strong><span class="mute sm">${n ? n + " learned" : "None learned yet"}</span></span></button>`;
+  }).join("");
+  const checks = q ? "" : ["hira", "kata"].map(k => { const n = Core.check(S.list, S.cards, k).length;
+    return n ? `<button class="row ${k}" data-a="check" data-v="${k}"><span><b>Check ${KIND[k][0].toLowerCase()} you know</b><span class="mute sm">${n} not yet in your set. Type each sound; right ones skip teaching.</span></span><span class="hue" aria-hidden="true">${I.next}</span></button>` : ""; }).join("");
+  return `<div class="scroll"><div class="pad">${head}${card}${checks ? `<h2>Already know some?</h2><div class="checks">${checks}</div>` : ""}<h2>Quiz yourself</h2><div class="tiles">${tiles}</div>${deviceView()}</div></div>${nav("learn")}`;
+}
+
+/* ---------- this device: the offline copy keeps progress on the phone (window.claude.local, see offline/README.md) ---------- */
+const LOCAL = window.claude && window.claude.local;
+const OFF = { ready: ["ok", "Ready to use offline", "Works without a connection. Progress saves on this phone."],
+  wait: ["near", "Getting ready for offline…", "Keep this page open while online until this says ready."],
+  none: ["bad", "Offline not supported here", "This browser can't keep the app for offline use. Try Safari or Chrome."] };
+if (LOCAL) S.off = LOCAL.offline(st => { S.off = st; const e = $("#offst"); if (e) e.outerHTML = offRow(); });
+const offRow = () => { const [c, t, d] = OFF[S.off]; return `<div class="row dev" id="offst" role="status"><span><b><i class="dot ${c}"></i>${t}</b><span class="mute sm">${d}</span></span></div>`; };
+const whenText = iso => { try { return new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); } catch { return iso; } };
+function deviceView() {
+  if (!LOCAL) return "";
+  const last = lsGet("lj.backup"), r = S.restore;
+  const ask = r && r.sum ? `<div class="row dev ask" role="alert"><span><b>Replace progress on this phone?</b><span class="mute sm">The backup from ${esc(whenText(r.sum.exported))} has ${r.sum.cards} cards and ${r.sum.sessions} ${r.sum.sessions === 1 ? "session" : "sessions"}. What's on this phone now is replaced.</span>
+    <span class="pair" style="margin-top:12px"><button class="btn" data-a="restoreYes">Replace</button><button class="btn alt" data-a="restoreNo">Cancel</button></span></span></div>` : "";
+  return `<h2>This phone</h2><div class="checks">${offRow()}
+    <button class="row" data-a="backup"><span><b>Save a backup</b><span class="mute sm">${S.note && S.note.k === "backup" ? esc(S.note.t) : last ? "Last saved " + esc(whenText(last)) + "." : "Not saved yet. A backup file carries your progress back to the main app."}</span></span><span class="hue" aria-hidden="true">${I.next}</span></button>
+    ${ask || `<label class="row" tabindex="0" data-k="restore"><span><b>Restore from a backup</b><span class="mute sm ${S.note && S.note.k === "restoreBad" ? "bad" : ""}">${S.note && S.note.k.startsWith("restore") ? esc(S.note.t) : "Choose a backup file saved from this app."}</span></span><span class="hue" aria-hidden="true">${I.next}</span><input type="file" id="restore" accept=".json,application/json" hidden></label>`}</div>`;
+}
+const noteFor = (k, t) => { S.note = { k, t }; const sc = $(".scroll"), y = sc && sc.scrollTop; paint(); const n = $(".scroll"); if (n) n.scrollTop = y; };
+async function saveBackup() {
+  const b = await LOCAL.exportAll(), d = new Date(b.exported), name = "learn-japanese-backup-" + Core.day(d) + "-" + String(d.getHours()).padStart(2, "0") + String(d.getMinutes()).padStart(2, "0") + ".json";
+  const file = new File([JSON.stringify(b)], name, { type: "application/json" });
+  let how = "Saved to your downloads.";
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: "Learn Japanese backup" }); how = "Shared."; }
+    else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
+  } catch (e) { if (e && e.name === "AbortError") return noteFor("backup", "Not saved: sharing was cancelled."); return noteFor("backup", "Couldn't save the file (" + (e && e.message || e) + ")."); }
+  lsSet("lj.backup", b.exported); noteFor("backup", how + " " + Object.keys(b.docs).filter(p => p.startsWith("cards/")).length + " cards, " + whenText(b.exported) + ".");
+}
+async function pickBackup(f) {
+  let b = null; try { b = JSON.parse(await f.text()); } catch { }
+  const sum = LOCAL.summary(b);
+  if (!sum) return noteFor("restoreBad", "“" + f.name + "” isn't a Learn Japanese backup. Nothing changed.");
+  S.note = null; S.restore = { b, sum }; paint(); const y = $("[data-a=restoreYes]"); if (y) y.focus();
+}
+async function restoreBackup() {
+  const r = S.restore; S.restore = null; if (!r) return;
+  try { await LOCAL.importAll(r.b); } catch (e) { return noteFor("restoreBad", "Restore failed: " + (e && e.message || e)); }
+  S.quiz = null; S.note = { k: "restore", t: "Restored " + r.sum.cards + " cards from " + whenText(r.sum.exported) + "." }; await boot();
+}
+function stateCard() {
+  if (S.status === "loading") return `<div class="ph" role="status" aria-label="Loading"></div>`;
+  const msg = {
+    slow: ["Still connecting", "Your progress hasn't loaded yet. Check the connection.", true],
+    nodb: ["Progress unavailable", "This view can't reach the app's database. Open the app from its claude.ai link while signed in.", false],
+    error: ["Couldn't load", S.err, true],
+    empty: ["Content is on its way", "No lessons have been added yet. Content comes from the PC and appears here once it lands.", true]
+  }[S.status];
+  return `<div class="state" role="status"><h2>${esc(msg[0])}</h2><p class="mute">${esc(msg[1])}</p>${msg[2] ? `<button class="btn alt" data-a="retry">Retry</button>` : ""}</div>`;
+}
+
+/* ---------- Look up ---------- */
+function chart(k) {
+  const its = ofKind(k), secs = ["basic", "marks", "combined"];
+  return `<div class="${k}"><div class="key" aria-hidden="true">${Core.LEVELS.map((n, s) => `<span>${n}${bar(s)}</span>`).join("")}</div>${secs.map((sec, si) => {
+    const part = its.filter(i => i.topic === sec); if (!part.length) return "";
+    const cols = sec === "combined" ? ["ya", "yu", "yo"] : ["a", "i", "u", "e", "o"];
+    const rows = []; for (const it of part) { let r = rows[rows.length - 1]; if (!r || r.lab !== it.row || r.cells[it.col]) rows.push(r = { lab: it.row, cells: [] }); r.cells[it.col] = it; }
+    return `${si ? `<h2 class="part">${TOPIC[sec]}</h2>` : ""}<div class="chart ${cols.length === 3 ? "c3" : ""}"><b></b>${cols.map(c => `<b>${c}</b>`).join("")}${rows.map(r => `<em>${esc(r.lab)}</em>${cols.map((_, c) => { const x = r.cells[c]; const lv = x && levelOf(x.id); return x ? `<button class="cell" data-a="item" data-v="${esc(x.id)}" aria-label="${esc(x.jp)}, ${esc(x.romaji[0])}, ${Core.LEVELS[lv]}"><span lang="ja">${esc(x.jp)}</span><small>${esc(x.romaji[0])}</small>${bar(lv)}</button>` : "<span></span>"; }).join("")}`).join("")}</div>`;
+  }).join("")}</div>`;
+}
+const plain = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+function results() {
+  const raw = S.find.trim(), q = plain(raw);
+  if (!q) {
+    if (Core.isKanaKind(S.tab)) return chart(S.tab);
+    const its = ofKind(S.tab), rank = t => { const i = Object.keys(TOPIC).indexOf(t); return i < 0 ? 99 : i; }, topics = [...new Set(its.map(i => i.topic))].sort((a, b) => rank(a) - rank(b));
+    return its.length ? topics.map(tp => `<h2 class="grp ${S.tab}">${esc(TOPIC[tp] || tp)}</h2>${its.filter(i => i.topic === tp).map(row).join("")}`).join("") : `<div class="none mute">No ${KIND[S.tab][0].toLowerCase()} yet.</div>`;
+  }
+  const hit = S.list.map(i => {
+    const f = Core.isKanaKind(i.kind) ? [i.jp, ...i.romaji] : [i.jp, ...i.readings, ...i.romaji, i.en];
+    const e = f.some(x => x === raw || plain(x) === q), st = f.some(x => x.startsWith(raw) || plain(x).startsWith(q)), m = !Core.isKanaKind(i.kind) && f.some(x => x.includes(raw) || plain(x).includes(q));
+    return [i, e ? 0 : st ? 1 : m ? 2 : 9];
+  }).filter(x => x[1] < 9).sort((a, b) => a[1] - b[1]).map(x => x[0]);
+  return hit.length ? `<h2 class="grp" style="color:var(--mute)" role="status">${hit.length} ${hit.length === 1 ? "match" : "matches"}</h2>` + hit.map(row).join("")
+    : `<div class="none" role="status"><p>Nothing found for “${esc(raw)}”.</p><p class="mute">Try a sound like “nu” or an English word like “ticket”.</p></div>`;
+}
+function lookView() {
+  if (S.status !== "ready") return `<div class="scroll"><div class="pad"><div class="ttl"><h1>Look up</h1></div>${stateCard()}</div></div>${nav("lookup")}`;
+  return `<header class="head"><div class="find">${I.find}<input id="find" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search everything" placeholder="Sound, English or Japanese" value="${esc(S.find)}"><button class="ib" data-a="clear" aria-label="Clear search" ${S.find ? "" : "hidden"}>${I.x}</button></div><div class="tabs" role="group" aria-label="Browse">${Object.entries(KIND).map(([k, [n]]) => `<button class="${k}" data-a="tab" data-v="${k}" ${S.tab === k && !S.find ? 'aria-current="true"' : ""}>${n}</button>`).join("")}</div></header><div class="scroll" id="res">${results()}</div>${nav("lookup")}`;
+}
+
+/* ---------- details sheet ---------- */
+function describeCard(c) {
+  if (!c) return "not started";
+  if (c.state === "suspended") return "paused";
+  const lad = Core.ladder(S.items[c.item], c.skill), fmt = { choose: "choosing", cued: "typing with a cue", free: "typing" };
+  if (c.state === "learning") return "learning, " + fmt[lad[c.rung]];
+  const d = Math.round(c.fsrs.stability);
+  return (c.state === "relearning" ? "relearning" : "remembered") + " about " + d + (d === 1 ? " day" : " days") + ", next " + niceDay(Core.dueDay(c));
+}
+function itemSheet(it) {
+  const k = Core.isKanaKind(it.kind), lv = levelOf(it.id), cs = cardsOf(it.id);
+  const l = S.base === "look" && !S.find ? ofKind(it.kind) : null, n = l ? l.indexOf(it) : 0;
+  const mates = it.alike ? S.list.filter(o => o.alike === it.alike && o.id !== it.id) : [];
+  const other = k ? S.list.find(o => o.kind !== it.kind && Core.isKanaKind(o.kind) && o.id.slice(1) === it.id.slice(1)) : null;
+  const chip = (o, t) => `<button class="chip" data-a="swap" data-v="${esc(o.id)}"><span lang="ja">${esc(o.jp)}</span><small>${esc(t)}</small></button>`;
+  const placed = S.placements.has(it.id), allReview = cs.length && cs.every(c => c.state === "review");
+  const skills = Core.SKILLS[it.kind].filter(s => s !== "h" || S.voice).map(s => `<span>${Core.SKILL_NAME[s]}: <b>${esc(describeCard(S.cards[Core.cardId(it.id, s)]))}</b></span>`).join("");
+  return `<div class="shead">${l ? `<button class="ib" data-a="step" data-v="-1" aria-label="Previous" ${n ? "" : "disabled"}>${I.prev}</button><button class="ib" data-a="step" data-v="1" aria-label="Next" ${n < l.length - 1 ? "" : "disabled"}>${I.next}</button>` : '<span class="ib"></span>'}<h2 class="hue" style="flex:1;text-align:center;${l ? "padding-right:44px" : ""}">${esc(KIND[it.kind][0].replace(/s$/, ""))}</h2><button class="ib" data-a="close" aria-label="Close">${I.x}</button></div>
+  <div class="face">${face(it.jp)}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(it.en)}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>
+  ${isKanji(it) ? examples(it) : ""}
+  ${mates.length ? `<div class="sect"><h3>Easily confused with</h3><div class="chips">${mates.map(o => chip(o, o.romaji[0])).join("")}</div>${it.alikeNote ? `<p class="sm" style="margin-top:8px" lang="ja">${esc(it.alikeNote)}</p>` : ""}</div>` : ""}
+  ${other ? `<div class="sect"><h3>Same sound in ${KIND[other.kind][0].toLowerCase()}</h3><div class="chips">${chip(other, other.romaji[0])}</div></div>` : ""}
+  <div class="sect"><h3>How well you know it</h3><div class="lvl"><b>${Core.LEVELS[lv]}</b>${bar(lv)}</div><div class="skills">${skills}</div>
+  ${allReview ? "" : placed ? `<p class="sm mute" style="margin-top:12px">A quick check is queued for your next session.</p><button class="linkish" data-a="unplace">Cancel the check</button>`
+    : `<button class="btn alt" style="margin-top:12px" data-a="place">I know this</button><p class="sm mute" style="margin-top:6px">Your next session checks it once instead of teaching it.</p>`}</div>
+  ${it.kind === "phrase" ? `<button class="btn" data-a="full">Show full screen</button>` : ""}`;
+}
+
+/* ---------- quiz yourself ---------- */
+function covers(k) {
+  const its = ofKind(k).filter(i => cardsOf(i.id).length), stab = i => Math.min(...cardsOf(i.id).map(c => c.fsrs ? c.fsrs.stability : 0));
+  const out = [["Weakest first", [...its].sort((a, b) => stab(a) - stab(b) || a.order - b.order)]];
+  for (const tp of [...new Set(ofKind(k).map(i => i.topic))]) out.push([TOPIC[tp] || tp, its.filter(i => i.topic === tp)]);
+  return out;
+}
+function examples(it) {
+  const ex = S.list.filter(o => (o.kind === "word" || o.kind === "phrase") && o.forms[0].includes(it.jp)).slice(0, 4);
+  return ex.length ? `<div class="sect"><h3>Used in</h3><div class="chips">${ex.map(o => `<button class="chip" data-a="swap" data-v="${esc(o.id)}"><span lang="ja">${esc(o.jp)}</span><small>${esc(o.en)}</small></button>`).join("")}</div></div>` : "";
+}
+function setupSheet(k) {
+  const s = S.set, c = covers(k), list = c[s.cover][1], kana = Core.isKanaKind(k);
+  const dirs = k === "kanji" ? [["r", "Kanji to reading"]] : [["r", kana ? "Kana to sound" : "To English"], ["s", kana ? "Sound to kana" : "To Japanese"], ["b", "Both"]];
+  const pool = practiceCards(k), max = pool.length, n = Math.min(s.len, max);
+  const seg = (a, v, t, on, dis) => `<button data-a="${a}" data-v="${v}" aria-pressed="${on}" ${dis ? "disabled" : ""}>${t}</button>`;
+  return `<div class="shead"><h2 style="font-size:20px;padding-left:10px">${KIND[k][0]} quiz</h2><button class="ib" data-a="close" aria-label="Close">${I.x}</button></div>
+  <div class="sect cover" style="border:0"><h3>What to cover</h3>${c.map(([nm, l], i) => `<button data-a="cover" data-v="${i}" aria-pressed="${s.cover === i}" ${l.length ? "" : "disabled"}><i></i><span>${esc(nm)}</span><span class="mute sm" style="flex:none">${l.length}</span></button>`).join("")}</div>
+  <div class="sect"><h3>Direction</h3><div class="len">${dirs.map(([v, t]) => seg("dir", v, t, s.dir === v)).join("")}</div></div>
+  <div class="sect"><h3>Questions</h3><div class="len">${[...[5, 10, 20].filter(v => v < max), ...(max <= 20 ? [max] : [])].map(v => seg("len", v, v === max ? "All " + v : v, n === v)).join("") || '<p class="mute sm" style="padding:10px">Nothing to ask in this direction yet.</p>'}</div></div>
+  <div class="dock">${S.quiz && !S.quiz.done ? `<p class="sm mute" style="padding-bottom:10px">Starting this ends your paused ${esc(S.quiz.name.toLowerCase())}.</p>` : ""}<button class="btn" data-a="begin" ${n ? "" : "disabled"}>Start ${n} questions</button></div>`;
+}
+function practiceCards(k) {
+  const s = S.set, items = covers(k)[s.cover][1], skills = k === "kanji" ? ["r"] : s.dir === "b" ? ["r", "s"].concat(audioOk() && !Core.isKanaKind(k) ? ["h"] : []) : [s.dir];
+  const out = []; for (const it of items) for (const sk of skills) { const c = S.cards[Core.cardId(it.id, sk)]; if (c && c.state !== "suspended") out.push(c); }
+  return out;
+}
+
+/* ---------- sessions ---------- */
+function newRun(mode, name, steps, extra = {}) {
+  const t = today(), n = ++S.sessionsToday, id = t + "-" + n, seed = Core.hash(t + "#" + n);
+  const run = { id, mode, name, seed, r: Core.rng(seed ^ 0x9e3779b9), steps, n: 0, rights: {}, intro: new Set(extra.fresh || []), done: false, day: t,
+    doc: { id, day: t, started: nowIso(), ended: null, seed, mode, appVersion: APP, contentHash: S.contentHash, configVersion: S.cfg.version || 0,
+      voice: !!S.voice, quiet: S.quiet, plan: steps.map(s => s.t === "ask" ? s.card : s.t + ":" + (s.item || s.items.join("+"))), answers: [] } };
+  S.quiz = run; save("sessions/" + id, run.doc);
+  return run;
+}
+function startSession() {
+  const t = today(), n = S.sessionsToday + 1, seed = Core.hash(t + "#" + n);
+  const p = preview(S.mode, seed);
+  if (!p.steps.length) return redraw();
+  const name = { mixed: "Session", review: "Review", new: "New items", recall: "Recall drill" }[S.mode];
+  const run = newRun(S.mode === "recall" ? "drill" : "session", name, p.steps, { fresh: p.fresh }); run.doc.sessionMode = S.mode;
+  openQuiz();
+}
+function openQuiz() { advanceSkips(); if (location.hash === "#quiz") route(); else go("quiz"); }
+const stepItem = s => S.items[s.item || (S.cards[s.card] && S.cards[s.card].item) || (s.card ? s.card.slice(0, s.card.lastIndexOf(".")) : "")];
+const stepSkill = s => s.card ? s.card.slice(s.card.lastIndexOf(".") + 1) : null;
+/* Build each question once, when first shown; skip what can't be asked now. */
+function prepare(step) {
+  if (step.t !== "ask" || step.q !== undefined) return;
+  const it = stepItem(step), skill = stepSkill(step);
+  if (!it || (skill === "h" && !audioOk())) { step.q = null; return; }
+  const card = S.cards[step.card] || Core.newCard(it, skill, today());
+  step.q = Core.question(card, it, { list: S.list, taught: taught() }, S.quiz.r, { top: !!(step.place || step.drill) });
+}
+function advanceSkips() {
+  const q = S.quiz; if (!q) return;
+  while (q.n < q.steps.length) {
+    const s = q.steps[q.n];
+    if (s.t === "ask" && !s.res) { if (stepSkill(s) === "h" && !audioOk()) { s.q = undefined; s.skipped = true; q.n++; continue; } prepare(s); if (!s.q) { s.skipped = true; q.n++; continue; } s.skipped = false; }
+    if (s.t === "teach" && !stepItem(s)) { q.n++; continue; }
+    break;
+  }
+  if (q.n >= q.steps.length) finishRun();
+}
+function finishRun() {
+  const q = S.quiz; if (!q || q.done) return;
+  q.done = true; q.doc.ended = nowIso(); save("sessions/" + q.id, q.doc);
+}
+function teachItem(it) {
+  const t = today();
+  for (const s of Core.SKILLS[it.kind]) { const id = Core.cardId(it.id, s); if (!S.cards[id]) { S.cards[id] = Core.newCard(it, s, t); save("cards/" + id, S.cards[id]); } }
+}
+function snapshot(c) { return c ? { state: c.state, rung: c.rung, S: c.fsrs ? +c.fsrs.stability.toFixed(3) : null, D: c.fsrs ? +c.fsrs.difficulty.toFixed(3) : null } : null; }
+/* Record an answer: update the card by the ladder and FSRS, log it, requeue misses. */
+function record(step, outcome, extra) {
+  const q = S.quiz, it = stepItem(step), skill = stepSkill(step), t = today(), now = nowIso();
+  const res = outcome === "shown" ? "wrong" : Core.resultOf(outcome);
+  const before = S.cards[step.card] ? JSON.parse(JSON.stringify(S.cards[step.card])) : null;
+  let out, R = before && before.fsrs ? +S.F.R(before, now).toFixed(4) : null;
+  if (step.check) {
+    out = res === "right" ? { card: Core.place(it, skill, true, t, now, S.F), rated: true, rating: "Easy", move: "placed" } : { card: null, rated: false, rating: null, move: null };
+    if (res === "right") for (const sk of Core.SKILLS[it.kind]) if (sk !== skill) { const c2 = Core.place(it, sk, true, t, now, S.F, "Good"); S.cards[c2.id] = c2; save("cards/" + c2.id, c2); }
+  } else if (step.place) {
+    if (res === "right") out = { card: Core.place(it, skill, true, t, now, S.F), rated: true, rating: "Easy", move: "placed" };
+    else { out = { card: before && before.state !== "review" ? Core.apply(before, it, res, t, now, S.F).card : Core.newCard(it, skill, t), rated: false, rating: null, move: null };
+      if (!q.steps.some((s, i) => i > q.n && s.t === "teach" && s.item === it.id) && !before) q.steps.splice(q.n + 1, 0, { t: "teach", item: it.id }); }
+    if (S.placements.has(it.id)) { S.placements.delete(it.id); S.db.doc("placements/" + it.id).delete().catch(() => { }); }
+  } else if (step.drill && before && step.q.rung > before.rung) out = { card: JSON.parse(JSON.stringify(before)), rated: false, rating: null, move: null };
+  else out = Core.apply(before || Core.newCard(it, skill, t), it, res, t, now, S.F);
+  const card = out.card;
+  if (card) {
+    if (extra.other && res !== "right") card.conf = { ...(card.conf || {}), [extra.other]: ((card.conf || {})[extra.other] || 0) + 1 };
+    S.cards[card.id] = card; save("cards/" + card.id, card);
+  }
+  const ans = { step: q.n, t: now, card: step.card, skill, rung: step.q.rung, format: step.q.format, options: step.q.options || null, pick: extra.pick, typed: extra.typed,
+    norm: extra.norm, outcome, err: extra.err || [], other: extra.other || null, reason: extra.reason || null, ms: Date.now() - (step.shownAt || Date.now()),
+    first: out.rated, rating: out.rating, move: out.move, before: snapshot(before), after: snapshot(card), R, place: !!step.place, quiet: S.quiet };
+  q.doc.answers.push(ans); save("sessions/" + q.id, q.doc);
+  step.res = { outcome, res, ...extra, before, ansIndex: q.doc.answers.length - 1, inserted: [] };
+  // requeue misses and near misses; keep new items until right twice
+  const ins = (at, st) => { at = Math.min(q.steps.length, at); q.steps.splice(at, 0, st); step.res.inserted.push(st); };
+  if (res !== "right" && !step.check) ins(q.n + Core.int(q.r, 3, 6), { t: "ask", card: step.card, item: it.id, retry: true });
+  if (q.intro.has(it.id)) {
+    if (res === "right") q.rights[it.id] = (q.rights[it.id] || 0) + 1;
+    const queued = q.steps.some((s, i) => i > q.n && s.t === "ask" && stepItem(s) === it);
+    if ((q.rights[it.id] || 0) < 2 && !queued) ins(q.n + Core.int(q.r, 4, 7), { t: "ask", card: Core.cardId(it.id, skill === "s" ? "r" : "s"), item: it.id, intro: true });
+  }
+}
+function undo() {
+  const q = S.quiz, s = q.steps[q.n], r = s.res; if (!r) return;
+  if (r.before) { S.cards[r.before.id] = r.before; save("cards/" + r.before.id, r.before); }
+  else if (s.check || s.place) for (const sk of Core.SKILLS[stepItem(s).kind]) { const id = Core.cardId(stepItem(s).id, sk); if (S.cards[id]) { delete S.cards[id]; S.db.doc("cards/" + id).delete().catch(() => { }); } }
+  q.doc.answers.splice(r.ansIndex, 1); save("sessions/" + q.id, q.doc);
+  for (const st of r.inserted) { const i = q.steps.indexOf(st); if (i > q.n) q.steps.splice(i, 1); }
+  if (r.res === "right" && q.intro.has(stepItem(s).id)) q.rights[stepItem(s).id]--;
+  delete s.res; s.shownAt = Date.now();
+}
+
+/* ---------- adjudication with sample (§4 step 3) ---------- */
+async function adjudicate(it, q, typed) {
+  let sample = null; try { sample = await window.claude.use("sample"); } catch { }
+  if (!sample) return null;
+  const t = Core.targets(it, q);
+  const prompt = `You grade one typed answer from a learner of Japanese. Reply with JSON only.
+Rubric: "right" if it means the same as the target in this situation, is natural Japanese and is polite (です/ます form or more polite); "near" if the meaning is right but it has a small spelling or form error, or is too casual; "wrong" otherwise.
+Target meaning: ${it.en}
+Accepted answers: ${[...t.forms, ...t.readings].join(" / ")}
+${q.blank != null ? "The learner typed only the missing part of: " + it.chunks.map((c, i) => i === q.blank ? "＿" : c).join("") + "\n" : ""}Learner's answer: ${typed}
+JSON shape: {"verdict":"right"|"near"|"wrong","reason":"one short sentence in English"}`;
+  try {
+    const v = await Promise.race([sample.json(prompt, { modelTier: "quick" }), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 15000))]);
+    if (v && ["right", "near", "wrong"].includes(v.verdict)) return { verdict: v.verdict, reason: String(v.reason || "").slice(0, 200) };
+  } catch { }
+  return null;
+}
+
+/* ---------- quiz screens ---------- */
+const segs = q => q.steps.map((s, i) => `<i class="${s.res ? (s.res.res === "right" ? "good" : s.res.res === "near" ? "near" : "miss") : i < q.n ? "seen" : i === q.n ? "on" : ""}"></i>`).join("");
+const label = (it, skill, fmt) => {
+  const k = Core.isKanaKind(it.kind), nm = SINGULAR[it.kind];
+  if (skill === "h") return "What did you hear?";
+  if (isKanji(it)) return fmt === "free" ? "Type the reading" : "How do you read this?";
+  if (k) return skill === "r" ? (fmt === "free" ? "Type the sound in letters" : "What sound is this?") : `Which ${nm} is this sound?`;
+  if (skill === "r") return "What does this mean?";
+  return fmt === "choose" ? "How do you say this?" : fmt === "cued" ? (it.kind === "phrase" ? "Fill the gap" : "Finish the word") : "Say it in Japanese";
+};
+function promptHtml(it, skill, q, done) {
+  const k = Core.isKanaKind(it.kind);
+  if (skill === "h") return `<button class="play" data-a="hear" data-v="${esc(it.id)}" aria-label="Play the sound">${I.snd}<span hidden>Hear it</span></button>`;
+  if (isKanji(it)) return face(it.jp) + (done ? `<p class="rd" lang="ja">${esc(reading(it))}</p>` : "");
+  if (skill === "r") return face(it.jp) + (reading(it) ? `<p class="rd" lang="ja">${esc(reading(it))}</p>` : "");
+  if (k) return `<div class="big m">${esc(it.romaji[0])}</div>`;
+  let h = `<div class="big">${esc(it.en)}</div>`;
+  if (q.format === "cued") {
+    if (q.blank != null) h += `<p class="frame" lang="ja">${it.chunks.map((c, i) => i !== q.blank ? esc(c) : done ? `<b style="color:var(--h)">${esc(c)}</b>` : '<span class="gap" aria-label="blank"></span>').join("")}</p>`;
+    else h += `<div class="cue" lang="ja" aria-label="Starts with ${esc(q.cue)}, ${q.boxes + 1} kana"><span class="given">${esc(q.cue)}</span>${"<span></span>".repeat(q.boxes)}</div>`;
+  }
+  return h;
+}
+const optLabel = (o, skill) => {
+  const t = Core.optionText(o, skill);
+  if (skill === "s" && !Core.isKanaKind(o.kind) && Core.hasKanji(t)) return `<span><span lang="ja">${esc(t)}</span><small lang="ja">${esc(Core.stripEnd(o.readings[0]))}</small></span>`;
+  return `<span ${skill === "s" || isKanji(o) ? 'lang="ja"' : ""}>${esc(t)}</span>`;
+};
+function answerLine(it) {
+  if (isKanji(it)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is read <span lang="ja">${esc(it.readings.join("・"))}</span></p><p>${esc(it.en)}</p>`;
+  if (Core.isKanaKind(it.kind)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is “${esc(it.romaji[0])}”</p>`;
+  return `<p style="font-size:20px;font-weight:600" lang="ja">${esc(it.forms[0])}</p>${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<p>${esc(it.romaji[0])} · ${esc(it.en)}</p>`;
+}
+function whatItIs(o) { if (isKanji(o)) return `<span lang="ja">${esc(o.readings[0])}</span> is the reading of <span lang="ja">${esc(o.jp)}</span> (${esc(o.en)}).`; return Core.isKanaKind(o.kind) ? `<span lang="ja">${esc(o.jp)}</span> is “${esc(o.romaji[0])}”.` : `<span lang="ja">${esc(Core.stripEnd(o.forms[0]))}</span> means “${esc(Core.stripEnd(o.en))}”.`; }
+function align(a, b) {
+  a = [...a]; b = [...b]; const n = a.length, m = b.length, d = [];
+  for (let i = 0; i <= n; i++) d[i] = [i]; for (let j = 0; j <= m; j++) d[0][j] = j;
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  const cols = []; let i = n, j = m;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && d[i][j] === d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)) { cols.unshift([a[i - 1], b[j - 1]]); i--; j--; }
+    else if (i > 0 && d[i][j] === d[i - 1][j] + 1) { cols.unshift([a[i - 1], ""]); i--; } else { cols.unshift(["", b[j - 1]]); j--; }
+  }
+  return cols;
+}
+function diffTiles(you, right) {
+  if (C2len(you) > 24 || C2len(right) > 24) return "";
+  const cols = align(you, right), cell = (v, x) => `<span class="${v ? (x ? "x" : "") : "gap"}">${esc(v || " ")}</span>`;
+  return `<div class="tiles2" lang="ja" aria-hidden="true"><div class="tl"><em>You</em>${cols.map(([a, b]) => cell(a, a !== b)).join("")}</div><div class="tl"><em>Answer</em>${cols.map(([a, b]) => cell(b, a !== b)).join("")}</div></div>`;
+}
+const C2len = s => [...String(s || "")].length;
+function quizView() {
+  const q = S.quiz;
+  const top = `<div class="qtop"><button class="ib" data-a="pause" aria-label="Pause and leave">${I.x}</button><div class="segs" role="img" aria-label="Step ${Math.min(q.n + 1, q.steps.length)} of ${q.steps.length}">${segs(q)}</div>${S.voice ? quietBtn() : ""}</div><p class="saveln" role="status"></p>`;
+  if (q.done) return top + endView();
+  const s = q.steps[q.n], it = stepItem(s);
+  if (s.t === "teach") {
+    const k = Core.isKanaKind(it.kind), mate = it.alike && S.list.find(o => o.alike === it.alike && o.id !== it.id && cardsOf(o.id).length);
+    return top + `<div class="qmid ${it.kind}"><div class="stage"><h1 tabindex="-1">New ${SINGULAR[it.kind]}</h1>${face(it.jp)}
+      ${k ? `<p style="font-size:26px;font-weight:600">${esc(it.romaji[0])}</p>` : `${reading(it) ? `<p class="rd" lang="ja">${esc(reading(it))}</p>` : ""}<p style="font-size:22px;font-weight:600">${esc(it.en)}</p>${isKanji(it) ? (() => { const ex = S.list.filter(o => (o.kind === "word" || o.kind === "phrase") && cardsOf(o.id).length && o.forms[0].includes(it.jp)).slice(0, 3); return ex.length ? `<p class="sm mute" lang="ja">${ex.map(o => esc(o.jp) + " (" + esc(o.readings[0]) + ")").join(" · ")}</p>` : ""; })() : `<p class="mute">${esc(it.romaji[0])}</p>`}`}
+      ${it.kind === "phrase" && it.chunks ? `<p class="sm mute" lang="ja">${it.chunks.map((c, i) => esc(c) + (it.chunkKana[i] !== c ? ` <span style="font-size:12px">(${esc(it.chunkKana[i])})</span>` : "")).join(" · ")}</p>` : ""}
+      ${it.hint ? `<p class="tip sm">${esc(it.hint)}</p>` : ""}${mate ? `<p class="tip sm mute" lang="ja">Not ${esc(mate.jp)}: ${esc(it.alikeNote || "")}</p>` : ""}
+      ${hearBtn(it)}<p class="sm mute">${audioOk() ? "Say it aloud." : "Read it to yourself."}</p></div></div><div class="slot"><button class="btn" data-a="taught">Got it</button></div>`;
+  }
+  if (s.t === "contrast") {
+    const [a, b] = s.items.map(id => S.items[id]);
+    return top + `<div class="qmid ${a.kind}"><div class="stage"><h1 tabindex="-1">Tell these apart</h1><div class="duo2">${[a, b].map(x => `<div><div class="big" lang="ja">${esc(x.jp)}</div><p>${esc(x.romaji[0])}</p></div>`).join("")}</div><p class="tip" lang="ja">${esc(a.alikeNote || b.alikeNote || "")}</p></div></div><div class="slot"><button class="btn" data-a="next">Got it</button></div>`;
+  }
+  const skill = stepSkill(s), qq = s.q, done = !!s.res;
+  if (!s.shownAt) s.shownAt = Date.now();
+  // typed feedback must fit above the keyboard: drop the prompt (the answer line repeats it), keep a filled cloze frame
+  const fb = done && qq.format !== "choose", frame = fb && qq.blank != null ? `<p class="frame" lang="ja">${it.chunks.map((c, i) => i === qq.blank ? `<b style="color:var(--h)">${esc(c)}</b>` : esc(c)).join("")}</p>` : "";
+  let typing = false, stage = `<h1 tabindex="-1">${esc(label(it, skill, qq.format))}</h1>${fb ? frame : promptHtml(it, skill, qq, done)}`, body = "", slot = "";
+  if (qq.format === "choose") {
+    const kanaOpts = Core.isKanaKind(it.kind);
+    let tip = "";
+    if (done) {
+      const p = s.res.pick && s.res.pick !== it.id ? S.items[s.res.pick] : null;
+      tip = answerLine(it) + (p ? `<p class="mute tip">${it.alike && p.alike === it.alike && it.alikeNote ? `<span lang="ja">${esc(it.alikeNote)}</span>` : whatItIs(p)}</p>` : "") + hearBtn(it);
+    }
+    stage += `<div role="status">${tip}</div>`;
+    body = `<div class="opts ${kanaOpts ? "two" : ""}">${qq.options.map((id, i) => { const o = S.items[id], c = done ? (id === it.id ? "good" : id === s.res.pick ? "miss" : "") : "";
+      return `<button class="opt ${c}" data-a="pick" data-v="${esc(id)}" ${done ? "disabled" : ""} aria-keyshortcuts="${i + 1}">${optLabel(o, skill)}${c ? (c === "good" ? I.ok : I.x) + `<span hidden>${c === "good" ? "right" : "your pick"}</span>` : ""}</button>`; }).join("")}</div>`;
+    slot = !done ? `<button class="btn alt" data-a="pick" data-v="">Show me</button>`
+      : s.res.pick && s.res.pick !== it.id ? `<div class="pair"><button class="btn alt" data-a="undo">Undo tap</button><button class="btn" data-a="next">Continue</button></div>` : `<button class="btn" data-a="next">Continue</button>`;
+  } else {
+    const romaji = Core.isKanaKind(it.kind);
+    if (done) {
+      const r = s.res, v = r.res === "right" ? ["good", "Right"] : r.res === "near" ? ["near", "Nearly"] : ["miss", r.outcome === "shown" ? "The answer" : "Not quite"];
+      const t = Core.targets(it, qq), right = romaji ? it.romaji[0] : (r.expect || t.readings[0]);
+      const typedKana = r.norm && !romaji && Core.isKana(r.norm);
+      stage += `<div role="status"><p class="verdict ${v[0]}">${v[1]}</p>
+        ${r.res !== "right" && r.typed && typedKana ? diffTiles(r.norm, right) : ""}
+        ${r.res === "near" && r.err && r.err.length ? `<p class="sm" style="color:var(--near)">${r.err.map(e => esc(RULE[e] || e)).join(" · ")}</p>` : ""}
+        ${r.reason ? `<p class="sm mute tip">${esc(r.reason)}</p>` : ""}
+        ${r.other ? `<p class="mute tip">${whatItIs(S.items[r.other])}</p>` : ""}
+        ${answerLine(it)}${hearBtn(it)}</div>`;
+    }
+    /* one field for asking and feedback, so the keyboard stays up (design.md, Typing) */
+    const val = done ? (s.res.typed || "") : (s.draft || "");
+    const under = done ? `<p class="hint"></p>${s.res.typed ? `<button class="linkish" data-a="report" ${s.res.reported ? "disabled" : ""}>${s.res.reported ? "Reported" : "Report grading"}</button>` : ""}`
+      : `<p class="hint" role="status">${s.hint ? esc(s.hint) : ""}</p><button class="linkish" data-a="showme">Show me</button>`;
+    body = `<div class="under">${under}</div><form class="field" data-f="check" novalidate><input id="ans" ${romaji ? 'lang="en" placeholder="Type the sound in letters"' : 'lang="ja" placeholder="Type in Japanese"'} value="${esc(val)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="${done ? "next" : "done"}" aria-label="Your answer"><button class="btn" type="submit" ${done || val.trim() ? "" : "disabled"}>${done ? "Continue" : s.checking ? "Checking…" : "Check"}</button></form>`;
+    typing = true;
+  }
+  return top + `<div class="qmid ${it.kind} ${typing ? "typing" : ""} ${typing && done ? "done" : ""}"><div class="stage">${stage}</div>${body}</div>${slot ? `<div class="slot">${slot}</div>` : ""}`;
+}
+function endView() {
+  const q = S.quiz, firsts = new Map();
+  for (const s of q.steps) if (s.t === "ask" && s.res && !s.retry && !firsts.has(s.card)) firsts.set(s.card, s.res);
+  const l = [...firsts].map(([id, r]) => ({ c: id, it: stepItem({ card: id }), r })), ok = l.filter(x => x.r.res === "right").length;
+  const missed = l.filter(x => x.r.res !== "right");
+  const rows = [...missed, ...l.filter(x => x.r.res === "right")].map(x => {
+    const col = x.r.res === "right" ? "ok" : q.checkRun ? "mute" : x.r.res === "near" ? "near" : "bad", txt = x.r.res === "right" ? (q.checkRun ? "Known" : "Right") : q.checkRun ? "To learn" : x.r.res === "near" ? "Nearly" : "Missed";
+    return `<button class="row res ${x.it.kind}" data-a="item" data-v="${esc(x.it.id)}"><span><b lang="ja">${esc(x.it.jp)}</b><span class="mute sm">${esc(Core.SKILL_NAME[stepSkill({ card: x.c })])} · ${esc(subline(x.it))}${x.r.err && x.r.err.length ? " · " + x.r.err.map(e => esc(RULE[e] || e)).join(", ") : ""}</span></span><span class="chg" style="color:var(--${col})">${x.r.res === "right" ? I.ok : q.checkRun || x.r.res === "near" ? I.near : I.x}${txt}</span></button>`;
+  }).join("");
+  const taughtN = q.steps.filter(s => s.t === "teach").length;
+  const placedN = q.checkRun ? ok : 0;
+  const more = preview().steps.length;
+  return `<div class="scroll"><div class="stage" style="min-height:190px"><h1 tabindex="-1" style="color:var(--mute)">${esc(q.name)} finished</h1><div class="score">${ok} of ${l.length}</div><p class="mute">${q.checkRun ? "already known. The rest are taught in your sessions." : `right first time${taughtN ? `, ${taughtN} new learned` : ""}. ${missed.length ? "Missed ones come back sooner." : ""}`}</p></div>${rows}</div>
+  <div class="slot">${more ? `<button class="btn" data-a="start">Next session</button>` : ""}${missed.length && !q.checkRun ? `<div class="pair" style="margin-top:8px"><button class="btn alt" data-a="again">Retry ${missed.length} missed</button><button class="btn alt" data-a="finish">Done</button></div>` : `<button class="btn alt" data-a="finish">Done</button>`}</div>`;
+}
+
+/* ---------- answering ---------- */
+async function check(raw) {
+  const q = S.quiz, s = q.steps[q.n], it = stepItem(s);
+  if (s.res || s.checking) return;
+  let g = Core.grade(it, S.cards[s.card] || {}, s.q, raw, { list: S.list });
+  if (g.outcome === "empty") return;
+  if (g.outcome === "keyboard") { s.hint = "Switch to the Japanese keyboard, then type it again."; s.draft = raw; repaintQuiz("#ans"); return; }
+  if (g.outcome === "digits") { s.hint = "Type the reading in kana, not digits."; s.draft = raw; repaintQuiz("#ans"); return; }
+  s.hint = "";
+  let reason = null;
+  if (g.outcome === "unlisted") {
+    s.checking = true; s.draft = raw; repaintQuiz();
+    const v = await adjudicate(it, s.q, raw);
+    s.checking = false;
+    if (S.quiz !== q || q.steps[q.n] !== s) return;
+    if (v) { g = { ...g, outcome: v.verdict === "right" ? "adjudicated" : v.verdict === "near" ? "near" : "wrong", err: v.verdict === "near" ? ["unlisted"] : [] }; reason = v.reason; }
+    else g = { ...g, outcome: "near", err: ["unlisted"] };
+  }
+  record(s, g.outcome, { typed: raw, norm: g.norm, err: g.err, other: g.other, expect: g.expect, reason });
+  if (s.check && s.res.res === "right") { repaintQuiz(); setTimeout(() => { if (S.quiz === q && q.steps[q.n] === s) toNext(); }, 650); return; }
+  repaintQuiz();
+}
+function repaintQuiz(focusSel) {
+  paint(); paintSave();
+  const el = focusSel && $(focusSel); if (el) el.focus({ preventScroll: true });
+  const s = S.quiz && !S.quiz.done && S.quiz.steps[S.quiz.n];
+  const inp = $("#ans"); if (inp && !focusSel) inp.focus({ preventScroll: true });
+  if (s && !s.res && !s.played && s.t === "ask" && (stepSkill(s) === "h" || (stepSkill(s) === "s" && Core.isKanaKind(stepItem(s).kind)))) { s.played = true; speak(sayText(stepItem(s))); }
+  if (s && s.t === "teach" && !s.played) { s.played = true; speak(sayText(stepItem(s))); }
+}
+
+/* ---------- routing (hash, so Back works) ---------- */
+let shown = "", opener = null, depth = 0;
+const go = h => { depth++; location.hash = h; }, swap = h => location.replace("#" + h);
+const back = f => { if (!depth) return swap(f); const was = location.hash; depth--; history.back(); setTimeout(() => { if (location.hash === was) swap(f); }, 300); };
+const kindOf = n => Object.keys(KIND).find(k => KIND[k][2] === n);
+const baseHash = () => S.base === "look" ? KIND[S.tab][2] : S.base;
+const keepScroll = {};
+function paint(top) {
+  const key = S.base + (S.base === "look" ? S.tab : ""), sc = $("#view .scroll"); if (sc && shown) keepScroll[shown] = sc.scrollTop;
+  const html = S.base === "quiz" && S.quiz ? quizView() : S.base === "look" ? lookView() : learnView();
+  if (!patchTyping(html)) $("#view").innerHTML = html;
+  const n = $("#view .scroll"); if (n) n.scrollTop = top ? 0 : (keepScroll[key] || 0); shown = key;
+}
+/* Swap everything around a focused answer field without detaching it, so the phone keyboard never drops. */
+function patchTyping(html) {
+  const keep = $("#ans"), view = $("#view");
+  if (!keep || document.activeElement !== keep) return false;
+  const t = document.createElement("div"); t.innerHTML = html;
+  const nIn = t.querySelector("#ans"); if (!nIn) return false;
+  const oForm = keep.parentElement, oMid = oForm.parentElement, nForm = nIn.parentElement, nMid = nForm.parentElement;
+  if (oMid.parentElement !== view || nMid.parentElement !== t) return false;
+  const splice = (oldP, newP, oldKeep, newKeep) => {
+    for (const a of [...newP.attributes]) oldP.setAttribute(a.name, a.value);
+    for (const n of [...oldP.childNodes]) if (n !== oldKeep) n.remove();
+    const kids = [...newP.childNodes], k = kids.indexOf(newKeep);
+    for (const n of kids.slice(0, k)) oldP.insertBefore(n, oldKeep);
+    for (const n of kids.slice(k + 1)) oldP.appendChild(n);
+  };
+  splice(view, t, oMid, nMid); splice(oMid, nMid, oForm, nForm); splice(oForm, nForm, keep, nIn);
+  for (const a of ["lang", "placeholder", "enterkeyhint"]) keep.setAttribute(a, nIn.getAttribute(a));
+  keep.value = nIn.getAttribute("value") || "";
+  return true;
+}
+function route() {
+  const h = location.hash.slice(1), i = h.indexOf("-"), a = i < 0 ? h : h.slice(0, i), b = i < 0 ? "" : h.slice(i + 1);
+  let sheet = "";
+  const over = $("#over"), had = over.dataset.k || "";
+  if (a === "item" && S.items[b]) { if (!shown && S.base === "learn") { S.base = "look"; S.tab = S.items[b].kind; } sheet = "item"; }
+  else if (a === "setup" && kindOf(b) && S.status === "ready") { S.base = "learn"; sheet = "setup"; if (!S.set || S.set.k !== kindOf(b)) S.set = { k: kindOf(b), cover: 0, dir: "r", len: 10 }; }
+  else if (a === "quiz" && S.quiz) S.base = "quiz";
+  else if (kindOf(a)) { S.base = "look"; S.tab = kindOf(a); }
+  else S.base = "learn";
+  if (a !== "item") S.full = false;
+  paint(); paintSave();
+  const kk = sheet === "item" ? S.items[b].kind : sheet ? kindOf(b) : "";
+  over.dataset.k = sheet;
+  over.innerHTML = !sheet ? "" : `<div class="veil" data-a="close"><section class="sheet ${kk} ${had ? "" : "in"}" role="dialog" aria-modal="true" aria-label="${sheet === "item" ? "Details" : "Quiz options"}" tabindex="-1">${sheet === "item" ? itemSheet(S.items[b]) : setupSheet(kk)}</section></div>${S.full ? `<div class="full phrase" role="dialog" aria-modal="true" aria-label="Full screen phrase"><button class="ib" data-a="unfull" aria-label="Close full screen">${I.x}</button><div><p class="big" lang="ja">${esc(S.items[b].jp)}</p><p class="mute">${esc(S.items[b].romaji[0])}<br>${esc(S.items[b].en)}</p></div></div>` : ""}`;
+  $("#view").inert = !!sheet;
+  if (sheet && !had) $(".sheet").focus({ preventScroll: true });
+  if (!sheet && had && opener) { const o = $$("#view [data-v]").find(x => x.dataset.v === opener); if (o) o.focus({ preventScroll: true }); opener = null; }
+  if (S.base === "quiz" && !sheet) repaintQuiz();
+}
+function redraw(sel) { const y = $(".sheet") && $(".sheet").scrollTop; route(); if ($(".sheet") && y) $(".sheet").scrollTop = y; if (sel) { const e = $(sel); if (e) e.focus({ preventScroll: true }); } }
+const curItem = () => S.items[location.hash.slice(location.hash.indexOf("-") + 1)];
+const toNext = () => { const q = S.quiz; q.n++; advanceSkips(); paint(true); repaintQuiz(); const h = $("#view h1"); if (h && !$("#ans")) h.focus({ preventScroll: true }); };
+
+const A = {
+  nav(v) { if (v === "lookup" && S.base === "look") { S.find = ""; paint(true); return; } if (v === "learn" && S.base === "learn") { const s = $(".scroll"); if (s) s.scrollTop = 0; return; } go(v === "learn" ? "learn" : KIND[S.tab][2]); },
+  tab(v) { S.find = ""; S.tab = v; if (location.hash === "#" + KIND[v][2]) paint(); else swap(KIND[v][2]); },
+  clear() { S.find = ""; paint(true); $("#find").focus(); },
+  retry() { boot(); },
+  item(v) { opener = v; go("item-" + v); }, swap(v) { swap("item-" + v); },
+  step(v) { const it = curItem(), l = ofKind(it.kind), n = l[l.indexOf(it) + +v]; if (n) { opener = n.id; swap("item-" + n.id); setTimeout(() => { const b = $(`[data-a=step][data-v="${v}"]`); if (b) b.focus(); }, 30); } },
+  close() { back(baseHash()); },
+  place() { const it = curItem(); S.placements.add(it.id); save("placements/" + it.id, { item: it.id, at: nowIso() }); redraw("[data-a=unplace]"); },
+  unplace() { const it = curItem(); S.placements.delete(it.id); S.db.doc("placements/" + it.id).delete().catch(() => { }); redraw("[data-a=place]"); },
+  full() { S.full = true; redraw(".full .ib"); }, unfull() { S.full = false; redraw("[data-a=full]"); },
+  quiet() {
+    S.quiet = !S.quiet; lsSet("lj.quiet", S.quiet ? "1" : "0"); try { speechSynthesis.cancel(); } catch { }
+    if (S.base === "quiz" && S.quiz && !S.quiz.done) { const s = S.quiz.steps[S.quiz.n]; if (s.t === "ask" && !s.res && stepSkill(s) === "h" && S.quiet) { toNext(); $(".quiet") && $(".quiet").focus(); return; } }
+    redraw(".quiet");
+  },
+  setup(v) { opener = v; S.set = null; go("setup-" + KIND[v][2]); },
+  cover(v) { S.set.cover = +v; redraw(`[data-a=cover][data-v="${v}"]`); }, dir(v) { S.set.dir = v; redraw(`[data-a=dir][data-v="${v}"]`); }, len(v) { S.set.len = +v; redraw(`[data-a=len][data-v="${v}"]`); },
+  begin() { if (S.quiz && !S.quiz.done) finishRun(); const k = S.set.k, pool = practiceCards(k), n = Math.min(S.set.len, pool.length), t = today(), seed = Core.hash(t + "#p" + (S.sessionsToday + 1));
+    const cards = S.set.cover === 0 ? pool.slice(0, n) : pool; newRun("practice", KIND[k][0] + " quiz", Core.practice(cards, seed, n)); opener = null; advanceSkips(); swap("quiz"); },
+  start() { if (S.quiz && !S.quiz.done) finishRun(); startSession(); },
+  mode(v) { S.mode = v; lsSet("lj.mode", v); redraw(`[data-a=mode][data-v="${v}"]`); },
+  check(v) { if (S.quiz && !S.quiz.done) finishRun(); const run = newRun("check", KIND[v][0] + " check", Core.check(S.list, S.cards, v, Core.hash(today() + "#check" + S.sessionsToday))); run.checkRun = true; openQuiz(); },
+  resume() { go("quiz"); }, drop() { finishRun(); S.quiz = null; paint(true); }, pause() { back("learn"); },
+  taught() { teachItem(stepItem(S.quiz.steps[S.quiz.n])); toNext(); },
+  next() { toNext(); },
+  pick(v) { const q = S.quiz, s = q.steps[q.n], it = stepItem(s); if (s.res) return;
+    const outcome = v === "" ? "shown" : v === it.id ? "exact" : "wrong";
+    record(s, outcome, { pick: v || null, other: v && v !== it.id ? v : null }); repaintQuiz("[data-a=next]"); },
+  showme() { const s = S.quiz.steps[S.quiz.n]; if (s.res) return; record(s, "shown", { typed: null }); repaintQuiz(); },
+  undo() { undo(); repaintQuiz(".opt:not([disabled])"); },
+  report() { const q = S.quiz, s = q.steps[q.n]; s.res.reported = true; const a = q.doc.answers[s.res.ansIndex]; if (a) { a.report = true; save("sessions/" + q.id, q.doc); } repaintQuiz(); },
+  again() { const q = S.quiz, missed = []; for (const s of q.steps) if (s.t === "ask" && s.res && !s.retry && s.res.res !== "right" && !missed.includes(s.card)) missed.push(s.card);
+    newRun("practice", "Retry", missed.map(c => ({ t: "ask", card: c }))); advanceSkips(); paint(true); repaintQuiz(); },
+  finish() { finishRun(); S.quiz = null; back("learn"); },
+  backup() { saveBackup(); }, restoreYes() { restoreBackup(); }, restoreNo() { S.restore = null; paint(); const l = $("[data-k=restore]"); if (l) l.focus(); },
+  hear(v, b) { speak(sayText(S.items[v]), b && b.classList.contains("hear") ? b : null); }
+};
+$("#root").addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (!b || b.disabled || (b.classList.contains("veil") && e.target !== b)) return; A[b.dataset.a](b.dataset.v, b); });
+$("#root").addEventListener("submit", e => { e.preventDefault(); if (e.target.dataset.f !== "check") return;
+  const s = S.quiz && S.quiz.steps[S.quiz.n]; if (s && s.res) { if (!(s.check && s.res.res === "right")) toNext(); return; }
+  const i = $("#ans"); if (i && i.value.trim()) check(i.value); });
+/* taps on buttons beside the answer field must not take focus from it, or the keyboard closes */
+$("#root").addEventListener("mousedown", e => { if (e.target.closest(".typing button") && document.activeElement && document.activeElement.id === "ans") e.preventDefault(); });
+$("#root").addEventListener("change", e => { if (e.target.id === "restore" && e.target.files[0]) pickBackup(e.target.files[0]); });
+$("#root").addEventListener("input", e => {
+  if (e.target.id === "ans") { const s = S.quiz.steps[S.quiz.n]; if (s.res) return; s.draft = e.target.value; if (s.hint && !Core.hasLatin(e.target.value)) { s.hint = ""; $(".hint").textContent = ""; } const b = $(".field .btn"); if (b) b.disabled = !e.target.value.trim(); return; }
+  if (e.target.id !== "find") return;
+  S.find = e.target.value; $("#res").innerHTML = results(); $("#res").scrollTop = 0; $("[data-a=clear]").hidden = !S.find;
+  $$(".tabs button").forEach(b => { !S.find && b.dataset.v === S.tab ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current"); });
+});
+addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.id === "find") return e.target.blur();
+  if ((e.key === "Enter" || e.key === " ") && e.target.dataset && e.target.dataset.k === "restore") { e.preventDefault(); $("#restore").click(); return; }
+  if (e.key === "Enter" && e.target.id === "ans" && e.isComposing) { e.preventDefault(); return; }
+  if (e.key === "Escape") { if (S.full) A.unfull(); else if ($(".sheet")) A.close(); else if (S.find) A.clear(); }
+  if (S.base === "quiz" && !$(".sheet") && e.target.tagName !== "INPUT" && /^[1-4]$/.test(e.key)) { const o = $$(".opt:not([disabled])")[e.key - 1]; if (o) o.click(); }
+});
+addEventListener("hashchange", route);
+/* keep the answer field above the on-screen keyboard where the browser reports it */
+{ const vv = window.visualViewport, root = document.documentElement;
+  const fit = () => { if (!vv) return; if (innerHeight - vv.height > 80) { root.style.setProperty("--app-h", Math.round(vv.height) + "px"); root.style.setProperty("--kb-top", Math.round(vv.height) + "px"); scrollTo(0, 0); } else { root.style.removeProperty("--app-h"); root.style.removeProperty("--kb-top"); } };
+  if (vv) { vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit); } }
+if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__lj = { S, Core };
+boot();
+}

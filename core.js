@@ -1,0 +1,342 @@
+/* Teaching engine: pure functions implementing docs/learning.md.
+   No DOM, no clock reads, no Math.random: every function takes its inputs explicitly. */
+(function (G) {
+  "use strict";
+  const C = {};
+
+  /* ---------- randomness: one seeded generator (§7 Determinism) ---------- */
+  C.hash = s => { let h = 2166136261; for (const ch of String(s)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+  C.rng = seed => { let a = seed >>> 0; return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; };
+  C.shuffle = (arr, r) => { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  C.int = (r, lo, hi) => lo + Math.floor(r() * (hi - lo + 1));
+  /* Shuffle, then reorder so neighbours never share a pattern key (kana row or vowel column) where avoidable. */
+  C.unpattern = (arr, r, keys) => {
+    const pool = C.shuffle(arr, r), out = [];
+    const clash = (a, b) => a && b && keys.some(k => { const x = k(a), y = k(b); return x != null && x === y; });
+    while (pool.length) {
+      const last = out[out.length - 1], i = pool.findIndex(x => !clash(last, x));
+      out.push(pool.splice(i < 0 ? 0 : i, 1)[0]);
+    }
+    return out;
+  };
+
+  /* ---------- dates: local calendar days ---------- */
+  const pad = n => String(n).padStart(2, "0");
+  C.day = d => { d = new Date(d); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
+  C.addDays = (day, n) => { const [y, m, d] = day.split("-").map(Number); return C.day(new Date(y, m - 1, d + n)); };
+
+  /* ---------- text ---------- */
+  const KANJI = /[㐀-䶿一-鿿豈-﫿々〆]/;
+  C.hasKanji = s => KANJI.test(s);
+  C.hasLatin = s => /[A-Za-z]/.test(s);
+  C.toHira = s => s.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+  C.isKana = s => /^[ぁ-ゖァ-ヺー]+$/.test(s);
+  C.norm = s => String(s || "").normalize("NFKC").replace(/\s+/g, "")
+    .replace(/([ぁ-ヺ])[-‐‑‒–—―−~〜]/g, "$1ー")
+    .replace(/[。、．，,.!！?？「」『』・〜~()（）"'“”‘’…]/g, "");
+  C.normRomaji = s => String(s || "").normalize("NFKC").toLowerCase().replace(/[^a-z]/g, "");
+  C.len = s => [...s].length;
+  C.stripEnd = s => String(s).replace(/[。.!?？！]+$/u, "");
+  C.script = s => { s = C.norm(s); return C.hasKanji(s) ? "kanji" : /^[゠-ヿー]+$/.test(s) ? "kata" : "hira"; };
+  C.isKanaKind = k => k === "hira" || k === "kata";
+
+  /* ---------- cards and the ladder (§2, §3) ---------- */
+  C.SKILLS = { hira: ["s", "r"], kata: ["s", "r"], kanji: ["r"], word: ["s", "r", "h"], phrase: ["s", "r", "h"] };
+  C.SKILL_NAME = { r: "Read", s: "Say", h: "Hear" };
+  C.ladder = (item, skill) => {
+    if (skill === "h") return ["choose"];
+    if (C.isKanaKind(item.kind) || item.kind === "kanji") return skill === "r" ? ["choose", "free"] : ["choose"];
+    if (skill === "r") return ["choose"];
+    if (item.kind === "word" && C.len(item.readings[0]) < 3) return ["choose", "free"];
+    return ["choose", "cued", "free"];
+  };
+  C.cardId = (itemId, skill) => itemId + "." + skill;
+  C.newCard = (item, skill, today) => ({ id: C.cardId(item.id, skill), item: item.id, kind: item.kind, skill, state: "learning",
+    rung: 0, since: today, intro: today, last: null, miss: 0, lapseRun: 0, lapses: 0, n: 0, seen: 0, fsrs: null, conf: {} });
+
+  C.dueDay = c => c.state === "learning" ? (c.last ? C.addDays(c.last, 1) : C.addDays(c.intro, 1)) : C.day(c.fsrs.due);
+  C.isDue = (c, today) => c.state !== "suspended" && c.last !== today && C.dueDay(c) <= today;
+
+  /* Level (§2): 0 New, 1 Learning, 2 Familiar, 3 Known */
+  C.LEVELS = ["New", "Learning", "Familiar", "Known"];
+  C.level = cards => {
+    const cs = cards.filter(c => c && c.state !== "suspended" && !(c.skill === "h" && !c.seen));
+    if (!cs.length) return 0;
+    if (cs.some(c => c.state !== "review")) return 1;
+    return Math.min(...cs.map(c => c.fsrs.stability)) >= 21 ? 3 : 2;
+  };
+
+  /* Apply a graded first attempt to a card (§3 Moving, §6). res: right | near | wrong.
+     F is the scheduler: { empty(nowIso), next(fsrsCard, nowIso, rating, cardId) }. */
+  C.apply = (card, item, res, today, now, F) => {
+    const c = JSON.parse(JSON.stringify(card)), top = C.ladder(item, c.skill).length - 1;
+    c.seen = (c.seen || 0) + 1;
+    if (c.last === today || c.intro === today) return { card: c, rated: false, rating: null, move: null };
+    c.last = today; c.n = (c.n || 0) + 1;
+    let rating = null, move = null;
+    if (c.state === "learning") {
+      if (res === "right") {
+        c.miss = 0;
+        if (c.since < today) {
+          if (c.rung >= top) { c.fsrs = F.next(c.fsrs || F.empty(now), now, "Good", c.id); c.state = "review"; rating = "Good"; move = "graduate"; }
+          else { c.rung++; c.since = today; move = "up"; }
+        }
+      } else if (res === "wrong") {
+        c.miss++;
+        if (c.miss >= 2) { if (c.rung > 0) { c.rung--; move = "down"; } c.miss = 0; c.since = today; }
+      }
+    } else {
+      rating = res === "right" ? "Good" : res === "near" ? "Hard" : "Again";
+      c.fsrs = F.next(c.fsrs, now, rating, c.id);
+      if (rating === "Again") {
+        c.lapses++; c.lapseRun++; c.state = "relearning";
+        if (c.lapseRun >= 2) { c.state = "learning"; c.rung = Math.max(0, top - 1); c.since = today; c.lapseRun = 0; c.miss = 0; move = "down"; }
+      } else { c.lapseRun = 0; c.state = "review"; }
+    }
+    return { card: c, rated: true, rating, move };
+  };
+  /* Placement (§7): right at the top rung enters Review rated Easy. */
+  C.place = (item, skill, right, today, now, F, rating = "Easy") => {
+    const c = C.newCard(item, skill, today);
+    c.seen = 1; c.last = today; c.n = 1; c.intro = C.addDays(today, -1);
+    if (right) { c.fsrs = F.next(F.empty(now), now, rating, c.id); c.state = "review"; c.rung = C.ladder(item, skill).length - 1; }
+    return c;
+  };
+
+  /* ---------- distractors (§5) ---------- */
+  C.optionText = (item, skill) => C.isKanaKind(item.kind) ? (skill === "r" ? item.romaji[0] : item.jp) : item.kind === "kanji" ? item.readings[0]
+    : skill === "s" ? C.stripEnd(item.forms[0]) : C.stripEnd(item.en);
+  C.signature = (item, skill) => {
+    if (C.isKanaKind(item.kind)) return [item.kind, item.mark, item.size].join("|");
+    if (item.kind === "kanji") return item.kind;
+    if (item.kind === "word") return skill === "s" ? [C.script(item.forms[0]), !!item.loan, item.pos].join("|") : [item.pos, item.num || "1"].join("|");
+    return skill === "s" ? [item.ending, item.register, item.sentence, item.polarity, C.hasKanji(item.forms[0])].join("|") : [item.sentence, item.polarity].join("|");
+  };
+  const lower = a => (a || []).map(x => C.norm(String(x).toLowerCase()));
+  C.overlap = (a, b) => {
+    const inter = (x, y) => x.some(v => y.includes(v));
+    if (inter(lower(a.forms), lower(b.forms)) || inter(lower(a.readings).map(C.toHira), lower(b.readings).map(C.toHira))) return true;
+    if (C.isKanaKind(a.kind)) return inter(a.romaji || [], b.romaji || []);
+    if (inter(lower(a.meanings || [a.en]), lower(b.meanings || [b.en]))) return true;
+    return !!(a.syn && a.syn === b.syn);
+  };
+  const lenTol = a => Math.max(1, Math.floor(0.2 * C.len(a)));
+  C.lenOk = (a, d) => Math.abs(C.len(d) - C.len(a)) <= lenTol(a);
+  const extremeOk = texts => {
+    const L = texts.map(C.len), a = L[0], mx = Math.max(...L), mn = Math.min(...L);
+    if (mx === mn) return true;
+    const uniq = v => L.filter(x => x === v).length === 1;
+    return !((a === mx && uniq(mx)) || (a === mn && uniq(mn)));
+  };
+  /* Returns { options: [itemIds in shown order] } or null when fewer than 2 qualified distractors exist. */
+  C.choice = (card, item, ctx, r) => {
+    const skill = card.skill, text = C.optionText(item, skill), sig = C.signature(item, skill);
+    const pool = ctx.list.filter(o => o.id !== item.id && o.kind === item.kind && ctx.taught.has(o.id) && !C.overlap(o, item)
+      && C.signature(o, skill) === sig && C.lenOk(text, C.optionText(o, skill)));
+    const conf = card.conf || {};
+    const tier = o => item.alike && o.alike === item.alike ? 0 : conf[o.id] ? 1 : o.topic === item.topic ? 2
+      : (C.isKanaKind(item.kind) ? o.row === item.row || o.col === item.col : o.ending === item.ending) ? 3 : 4;
+    const ranked = C.shuffle(pool, r).sort((a, b) => tier(a) - tier(b));
+    const seen = new Set([text]), uniq = [];
+    for (const o of ranked) { const t = C.optionText(o, skill); if (!seen.has(t)) { seen.add(t); uniq.push(o); } }
+    if (uniq.length < 2) return null;
+    const want = Math.min(3, uniq.length);
+    let pick = uniq.slice(0, want);
+    const texts = p => [text, ...p.map(o => C.optionText(o, skill))];
+    if (!extremeOk(texts(pick))) {
+      let fixed = null;
+      for (let i = want - 1; i >= 0 && !fixed; i--) for (const o of uniq.slice(want)) {
+        const p = [...pick]; p[i] = o; if (extremeOk(texts(p))) { fixed = p; break; }
+      }
+      if (!fixed && want === 3) { for (let i = 0; i < 3 && !fixed; i++) { const p = pick.filter((_, j) => j !== i); if (extremeOk(texts(p))) fixed = p; } }
+      if (!fixed) return null;
+      pick = fixed;
+    }
+    return { options: C.shuffle([item.id, ...pick.map(o => o.id)], r) };
+  };
+
+  /* ---------- typed grading (§4) ---------- */
+  const SMALL = "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ", BIG = "あいうえおつやゆよわアイウエオツヤユヨワ";
+  const VOWEL = "あいうえおアイウエオー", PART = [["は", "わ"], ["を", "お"], ["へ", "え"]];
+  const base = ch => ch.normalize("NFD").replace(/[゙゚]/g, "");
+  const kindOfSub = (x, y) => {
+    if (PART.some(([a, b]) => (x === a && y === b) || (x === b && y === a))) return "particle";
+    if (C.toHira(x) === C.toHira(y)) return "script";
+    if (base(x) === base(y)) return "voicing";
+    const sx = SMALL.indexOf(x), sy = SMALL.indexOf(y);
+    if ((sx >= 0 && BIG[sx] === y) || (sy >= 0 && BIG[sy] === x)) return "small";
+    if (x === "ー" || y === "ー") return "long";
+    return "other";
+  };
+  const kindOfIndel = ch => "っッ".includes(ch) ? "gemination" : VOWEL.includes(ch) ? "long" : "んン".includes(ch) ? "n" : "other";
+  /* Damerau-Levenshtein with the edit list, for tagging near misses. */
+  C.edits = (a, b) => {
+    a = [...a]; b = [...b];
+    const n = a.length, m = b.length, d = [];
+    for (let i = 0; i <= n; i++) { d[i] = [i]; }
+    for (let j = 0; j <= m; j++) d[0][j] = j;
+    for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+    const ops = []; let i = n, j = m;
+    while (i > 0 || j > 0) {
+      if (i > 0 && j > 0 && a[i - 1] === b[j - 1] && d[i][j] === d[i - 1][j - 1]) { i--; j--; continue; }
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1] && d[i][j] === d[i - 2][j - 2] + 1) { ops.push("other"); i -= 2; j -= 2; continue; }
+      if (i > 0 && j > 0 && d[i][j] === d[i - 1][j - 1] + 1) { ops.push(kindOfSub(a[i - 1], b[j - 1])); i--; j--; continue; }
+      if (i > 0 && d[i][j] === d[i - 1][j] + 1) { ops.push(kindOfIndel(a[i - 1])); i--; continue; }
+      ops.push(kindOfIndel(b[j - 1])); j--;
+    }
+    return { dist: d[n][m], ops: ops.reverse() };
+  };
+  /* Targets for a question: the full item, or one phrase chunk on the cued rung. */
+  C.targets = (item, q) => q.blank != null ? { forms: [item.chunks[q.blank]], readings: [item.chunkKana[q.blank]] } : { forms: item.forms, readings: item.readings };
+  /* Grade a typed answer. Returns { outcome, err, other, norm, expect }.
+     outcome: exact | variant | near | wrong | unlisted | keyboard | empty */
+  C.grade = (item, card, q, raw, ctx) => {
+    if (q.format === "free" && C.isKanaKind(item.kind)) {
+      const a = C.normRomaji(raw);
+      if (!a) return { outcome: "empty" };
+      if (item.romaji.includes(a)) return { outcome: a === item.romaji[0] ? "exact" : "variant", norm: a, err: [] };
+      const other = ctx.list.find(o => o.kind === item.kind && o.romaji.includes(a));
+      return { outcome: "wrong", norm: a, err: [], other: other && other.id };
+    }
+    let a = C.norm(raw);
+    if (!a) return { outcome: "empty" };
+    if (C.hasLatin(a)) return { outcome: "keyboard", norm: a };
+    if (/[0-9]/.test(a)) return { outcome: "digits", norm: a };
+    const t = C.targets(item, q), forms = t.forms.map(C.norm), reads = t.readings.map(C.norm);
+    if (q.cue && !reads.includes(a) && reads.includes(q.cue + a)) a = q.cue + a;
+    if (forms.includes(a)) return { outcome: a === forms[0] ? "exact" : "variant", norm: a, err: [] };
+    if (reads.includes(a)) return { outcome: a === reads[0] ? "exact" : "variant", norm: a, err: [] };
+    if (C.isKana(a) && reads.some(r => C.toHira(r) === C.toHira(a))) return { outcome: "near", norm: a, err: ["script"] };
+    const other = q.blank == null && ctx.list.find(o => o.id !== item.id && !C.isKanaKind(o.kind)
+      && (o.forms.map(C.norm).includes(a) || o.readings.map(C.norm).includes(a)));
+    if (other) return { outcome: "wrong", norm: a, err: [], other: other.id };
+    if (C.hasKanji(a)) return { outcome: "unlisted", norm: a, err: [] };
+    if (C.isKana(a)) {
+      let best = null;
+      for (const r of reads) {
+        const L = C.len(r);
+        const allowed = item.kind === "phrase" && q.blank == null ? Math.min(2, Math.max(1, Math.floor(L / 6))) : L >= 3 ? 1 : 0;
+        if (!allowed) continue;
+        const e = C.edits(a, r);
+        if (e.dist <= allowed && (!best || e.dist < best.dist)) best = { ...e, r };
+      }
+      if (best) return { outcome: "near", norm: a, err: [...new Set(best.ops)], expect: best.r };
+    }
+    return { outcome: "wrong", norm: a, err: [] };
+  };
+  C.resultOf = outcome => outcome === "exact" || outcome === "variant" || outcome === "adjudicated" ? "right" : outcome === "near" ? "near" : "wrong";
+
+  /* ---------- questions ---------- */
+  /* Build the question for an ask step. Returns null when the card cannot be asked now. */
+  C.question = (card, item, ctx, r, opts = {}) => {
+    const lad = C.ladder(item, card.skill);
+    let rung = opts.top ? lad.length - 1 : Math.min(card.rung, lad.length - 1);
+    let format = lad[rung];
+    if (format === "choose") {
+      const ch = C.choice(card, item, ctx, r);
+      if (ch) return { format, rung, options: ch.options };
+      const typed = lad.findIndex((f, i) => i > rung && f !== "choose");
+      if (typed < 0) return null;
+      rung = typed; format = lad[typed];
+    }
+    const q = { format, rung };
+    if (format === "cued") {
+      if (item.kind === "phrase") q.blank = item.blanks[(card.n || 0) % item.blanks.length];
+      else { const k = [...item.readings[0]]; q.cue = k[0]; q.boxes = k.length - 1; }
+    }
+    return q;
+  };
+
+  /* ---------- session plan (§7) ---------- */
+  C.DEFAULTS = { retention: 0.9, maxInterval: 365, sessionAnswers: 40, reviewCap: 30, newPerSession: 5, newPerDay: 0, kanaPerSession: 3, kataGate: 0.8 };
+  /* ctx: { list, items, cards, today, now, seed, cfg, audio, placements, R(card) } */
+  C.plan = ctx => {
+    const r = C.rng(ctx.seed), cfg = { ...C.DEFAULTS, ...(ctx.cfg || {}) }, today = ctx.today;
+    const cards = Object.values(ctx.cards).filter(c => ctx.items[c.item]);
+    const byItem = {}; for (const c of cards) (byItem[c.item] = byItem[c.item] || []).push(c);
+    const okSkill = c => c.skill !== "h" || ctx.audio;
+    const due = cards.filter(c => C.isDue(c, today) && okSkill(c)).sort((a, b) => a.id < b.id ? -1 : 1);
+    // one card per item: learning before review, then Say, Read, Hear
+    const place = (ctx.placements || []).filter(id => ctx.items[id] && !(byItem[id] && byItem[id].every(c => c.state === "review")));
+    const rank = c => (c.state === "review" ? 10 : 0) + "srh".indexOf(c.skill), best = {};
+    for (const c of due) if (!place.includes(c.item) && (!best[c.item] || rank(c) < rank(best[c.item]))) best[c.item] = c;
+    const one = Object.values(best).sort((a, b) => a.id < b.id ? -1 : 1);
+    const g0 = C.shuffle(one.filter(c => c.state !== "review"), r);
+    const g1 = one.filter(c => c.state === "review").map(c => [c, ctx.R(c)]).sort((a, b) => b[1] - a[1] || (a[0].id < b[0].id ? -1 : 1)).map(x => x[0]);
+    const picked = [...g0, ...g1];
+    // modes (§7): mixed, review (no new items), new (no reviews)
+    const mode = ctx.mode || "mixed";
+    const dueItems = picked.length, reviews = mode === "new" ? [] : picked.slice(0, mode === "review" ? cfg.sessionAnswers : cfg.reviewCap);
+    // new items
+    const introToday = new Set(cards.filter(c => c.intro === today).map(c => c.item)).size;
+    const dayLeft = cfg.newPerDay > 0 ? cfg.newPerDay - introToday : Infinity;
+    let budget = mode === "review" || (mode === "mixed" && dueItems > cfg.sessionAnswers) ? 0 : Math.max(0, Math.min(cfg.newPerSession, dayLeft, cfg.sessionAnswers - reviews.length));
+    const learning = new Set(cards.filter(c => c.state === "learning" || c.state === "relearning").map(c => c.item));
+    const blocked = new Set();
+    for (const id of learning) { const it = ctx.items[id]; if (it.alike) blocked.add("a:" + it.alike); if (it.apart) blocked.add("p:" + it.apart); }
+    const fresh = [];
+    const chosenText = () => fresh.filter(i => i.kind !== "kanji").map(i => i.forms[0]).join("");
+    const taughtText = Object.keys(byItem).filter(id => ctx.items[id] && ctx.items[id].kind !== "kanji" && !C.isKanaKind(ctx.items[id].kind)).map(id => ctx.items[id].forms[0]).join("");
+    const take = it => { if (budget <= 0 || place.includes(it.id) || byItem[it.id]) return false;
+      if (it.kind === "kanji" && !(taughtText + chosenText()).includes(it.jp)) return false;
+      if ((it.alike && blocked.has("a:" + it.alike)) || (it.apart && blocked.has("p:" + it.apart))) return false;
+      fresh.push(it); budget--; if (it.alike) blocked.add("a:" + it.alike); if (it.apart) blocked.add("p:" + it.apart); return true; };
+    const unseen = k => ctx.list.filter(i => i.kind === k && !byItem[i.id]).sort((a, b) => a.order - b.order);
+    const hira = ctx.list.filter(i => i.kind === "hira");
+    const hiraFamiliar = !cfg.kataGate || (hira.length && hira.filter(i => C.level(byItem[i.id] || []) >= 2).length / hira.length >= cfg.kataGate);
+    let kana = 0;
+    for (const it of [...unseen("hira"), ...(hiraFamiliar ? unseen("kata") : [])]) { if (kana >= cfg.kanaPerSession || budget <= 0) break; if (take(it)) kana++; }
+    for (const it of [...unseen("word"), ...unseen("phrase"), ...unseen("kanji")].sort((a, b) => a.order - b.order || (a.kind < b.kind ? -1 : 1))) { if (budget <= 0) break; take(it); }
+    // steps
+    const it = c => ctx.items[c.item], kanaKey = f => c => C.isKanaKind(it(c).kind) ? it(c).kind + f(it(c)) : null;
+    const queue = C.unpattern(reviews, r, [kanaKey(i => i.row), kanaKey(i => i.col), c => C.isKanaKind(it(c).kind) ? null : it(c).topic]).map(c => ({ t: "ask", card: c.id }));
+    const steps = [];
+    for (const id of place) for (const s of C.SKILLS[ctx.items[id].kind]) if (s !== "h" || ctx.audio) steps.push({ t: "ask", card: C.cardId(id, s), item: id, place: true });
+    const later = [];
+    for (let g = 0; g < fresh.length; g += 3) {
+      const grp = fresh.slice(g, g + 3);
+      for (const it of grp) steps.push({ t: "teach", item: it.id });
+      for (let k = C.int(r, 2, 4); k > 0 && queue.length; k--) steps.push(queue.shift());
+      for (const it of C.shuffle(grp, r)) {
+        const sk = C.SKILLS[it.kind];
+        steps.push({ t: "ask", card: C.cardId(it.id, sk[0]), item: it.id, intro: true });
+        if (sk.includes("r") && sk[0] !== "r") later.push({ at: steps.length + 10, step: { t: "ask", card: C.cardId(it.id, "r"), item: it.id, intro: true } });
+      }
+    }
+    steps.push(...queue);
+    for (const l of later) { const at = Math.min(l.at, steps.length); steps.splice(at, 0, l.step); }
+    // contrast steps for look-alike sets with both members in review and in play
+    const shown = new Set();
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i]; if (s.t !== "ask" || s.intro || s.place) continue;
+      const c = ctx.cards[s.card], it = ctx.items[c.item]; if (!it.alike || shown.has(it.alike)) continue;
+      const mates = ctx.list.filter(o => o.alike === it.alike && o.id !== it.id && (byItem[o.id] || []).some(x => x.state === "review"));
+      const confused = mates.find(o => (c.conf || {})[o.id]);
+      const together = mates.find(o => steps.some(x => x.t === "ask" && ctx.cards[x.card] && ctx.cards[x.card].item === o.id));
+      const mate = confused || together;
+      if (mate && c.state === "review") { shown.add(it.alike); steps.splice(i, 0, { t: "contrast", items: [it.id, mate.id] }); i++; }
+    }
+    return { steps, fresh: fresh.map(i => i.id), place, reviews: reviews.length, due: dueItems };
+  };
+  /* Quick check (§7 Placement): every untaught kana of one script, Read at the top rung, in chart order. */
+  C.check = (list, cards, kind, seed = 1) => C.unpattern(list.filter(i => i.kind === kind && !cards[C.cardId(i.id, "r")] && !cards[C.cardId(i.id, "s")]),
+    C.rng(seed), [i => i.row, i => i.col]).map(i => ({ t: "ask", card: C.cardId(i.id, "r"), item: i.id, place: true, check: true }));
+  /* Recall drill (§7): typed recall at the top rung for learned cards, weakest first, mixed so no pattern shows. */
+  C.drillable = (cards, items) => Object.values(cards).filter(c => items[c.item] && c.state !== "suspended" && c.skill !== "h" && C.ladder(items[c.item], c.skill).includes("free"));
+  C.drill = (cards, items, seed, n) => {
+    const weak = c => c.state === "review" && c.fsrs ? c.fsrs.stability : -1;
+    const pool = C.drillable(cards, items).sort((a, b) => weak(a) - weak(b) || (a.id < b.id ? -1 : 1)).slice(0, n * 2);
+    const used = new Set();
+    return C.unpattern(pool, C.rng(seed), [c => items[c.item].topic]).filter(c => !used.has(c.item) && used.add(c.item)).slice(0, n)
+      .map(c => ({ t: "ask", card: c.id, item: c.item, drill: true }));
+  };
+  /* Extra practice (Quiz yourself): introduced cards only, at their own rung. */
+  C.practice = (cardList, seed, n) => C.shuffle(cardList, C.rng(seed)).slice(0, n).map(c => ({ t: "ask", card: c.id }));
+
+  G.Core = C;
+  if (typeof module !== "undefined") module.exports = C;
+})(typeof globalThis !== "undefined" ? globalThis : this);
