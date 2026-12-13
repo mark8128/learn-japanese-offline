@@ -128,31 +128,40 @@
     const uniq = v => L.filter(x => x === v).length === 1;
     return !((a === mx && uniq(mx)) || (a === mn && uniq(mn)));
   };
-  /* Returns { options: [itemIds in shown order] } or null when fewer than 2 qualified distractors exist. */
+  /* Options are drawn under the strictest rule set that can fill a question (§5 rule 10):
+     signature and ±20% length, then signature and ±50% length, then any taught item of the same kind.
+     Returns { options: [item ids in shown order], tier } or null when fewer than 2 distractors qualify at any tier. */
+  const TIERS = [{ sig: true, tol: a => Math.max(1, Math.floor(0.2 * C.len(a))), extreme: true },
+    { sig: true, tol: a => Math.max(2, Math.floor(0.5 * C.len(a))), extreme: true }, { sig: false, tol: null, extreme: false }];
   C.choice = (card, item, ctx, r) => {
-    const skill = card.skill, text = C.optionText(item, skill), sig = C.signature(item, skill);
-    const pool = ctx.list.filter(o => o.id !== item.id && o.kind === item.kind && ctx.taught.has(o.id) && !C.overlap(o, item)
-      && C.signature(o, skill) === sig && C.lenOk(text, C.optionText(o, skill)));
-    const conf = card.conf || {};
+    const skill = card.skill, text = C.optionText(item, skill), sig = C.signature(item, skill), conf = card.conf || {};
+    const base = ctx.list.filter(o => o.id !== item.id && o.kind === item.kind && ctx.taught.has(o.id) && !C.overlap(o, item));
     const tier = o => item.alike && o.alike === item.alike ? 0 : conf[o.id] ? 1 : o.topic === item.topic ? 2
       : (C.isKanaKind(item.kind) ? o.row === item.row || o.col === item.col : o.ending === item.ending) ? 3 : 4;
-    const ranked = C.shuffle(pool, r).sort((a, b) => tier(a) - tier(b));
-    const seen = new Set([text]), uniq = [];
-    for (const o of ranked) { const t = C.optionText(o, skill); if (!seen.has(t)) { seen.add(t); uniq.push(o); } }
-    if (uniq.length < 2) return null;
-    const want = Math.min(3, uniq.length);
-    let pick = uniq.slice(0, want);
-    const texts = p => [text, ...p.map(o => C.optionText(o, skill))];
-    if (!extremeOk(texts(pick))) {
-      let fixed = null;
-      for (let i = want - 1; i >= 0 && !fixed; i--) for (const o of uniq.slice(want)) {
-        const p = [...pick]; p[i] = o; if (extremeOk(texts(p))) { fixed = p; break; }
+    const ranked = C.shuffle(base, r).sort((a, b) => tier(a) - tier(b));
+    for (const [ti, T] of TIERS.entries()) {
+      const seen = new Set([text]), uniq = [];
+      for (const o of ranked) {
+        const t = C.optionText(o, skill);
+        if ((T.sig && C.signature(o, skill) !== sig) || (T.tol && Math.abs(C.len(t) - C.len(text)) > T.tol(text)) || seen.has(t)) continue;
+        seen.add(t); uniq.push(o);
       }
-      if (!fixed && want === 3) { for (let i = 0; i < 3 && !fixed; i++) { const p = pick.filter((_, j) => j !== i); if (extremeOk(texts(p))) fixed = p; } }
-      if (!fixed) return null;
-      pick = fixed;
+      if (uniq.length < 2) continue;
+      const want = Math.min(3, uniq.length);
+      let pick = uniq.slice(0, want);
+      const texts = p => [text, ...p.map(o => C.optionText(o, skill))];
+      if (T.extreme && !extremeOk(texts(pick))) {
+        let fixed = null;
+        for (let i = want - 1; i >= 0 && !fixed; i--) for (const o of uniq.slice(want)) {
+          const p = [...pick]; p[i] = o; if (extremeOk(texts(p))) { fixed = p; break; }
+        }
+        if (!fixed && want === 3) { for (let i = 0; i < 3 && !fixed; i++) { const p = pick.filter((_, j) => j !== i); if (extremeOk(texts(p))) fixed = p; } }
+        if (!fixed) continue;
+        pick = fixed;
+      }
+      return { options: C.shuffle([item.id, ...pick.map(o => o.id)], r), tier: ti };
     }
-    return { options: C.shuffle([item.id, ...pick.map(o => o.id)], r) };
+    return null;
   };
 
   /* ---------- typed grading (§4) ---------- */
