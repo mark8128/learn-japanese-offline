@@ -263,6 +263,8 @@ function describeCard(c) {
   const d = Math.round(c.fsrs.stability);
   return (c.state === "relearning" ? "relearning" : "remembered") + " about " + d + (d === 1 ? " day" : " days") + ", next " + niceDay(Core.dueDay(c));
 }
+/* A phrase part by part: each chunk, its kana where written in kanji, and what it means (learning.md §7 Teaching). */
+const parts = it => it.kind === "phrase" && it.chunks && it.chunkEn ? `<dl class="parts" aria-label="Word by word">${it.chunks.map((c, i) => `<div><dt lang="ja">${esc(c)}${it.chunkKana[i] !== c ? `<small>${esc(it.chunkKana[i])}</small>` : ""}</dt><dd>${esc(it.chunkEn[i])}</dd></div>`).join("")}</dl>` : "";
 function itemSheet(it) {
   const k = Core.isKanaKind(it.kind), lv = levelOf(it.id), cs = cardsOf(it.id);
   const l = S.base === "look" && !S.find ? ofKind(it.kind) : null, n = l ? l.indexOf(it) : 0;
@@ -274,6 +276,7 @@ function itemSheet(it) {
   return `<div class="shead">${l ? `<button class="ib" data-a="step" data-v="-1" aria-label="Previous" ${n ? "" : "disabled"}>${I.prev}</button><button class="ib" data-a="step" data-v="1" aria-label="Next" ${n < l.length - 1 ? "" : "disabled"}>${I.next}</button>` : '<span class="ib"></span>'}<h2 class="hue" style="flex:1;text-align:center;${l ? "padding-right:44px" : ""}">${esc(KIND[it.kind][0].replace(/s$/, ""))}</h2><button class="ib" data-a="close" aria-label="Close">${I.x}</button></div>
   <div class="face">${face(it.jp)}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(it.en)}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>
   ${isKanji(it) ? examples(it) : ""}
+  ${it.kind === "phrase" && it.chunkEn ? `<div class="sect"><h3>Word by word</h3>${parts(it)}</div>` : ""}
   ${mates.length ? `<div class="sect"><h3>Easily confused with</h3><div class="chips">${mates.map(o => chip(o, o.romaji[0])).join("")}</div>${it.alikeNote ? `<p class="sm" style="margin-top:8px" lang="ja">${esc(it.alikeNote)}</p>` : ""}</div>` : ""}
   ${other ? `<div class="sect"><h3>Same sound in ${KIND[other.kind][0].toLowerCase()}</h3><div class="chips">${chip(other, other.romaji[0])}</div></div>` : ""}
   <div class="sect"><h3>How well you know it</h3><div class="lvl"><b>${Core.LEVELS[lv]}</b>${bar(lv)}</div><div class="skills">${skills}</div>
@@ -336,7 +339,7 @@ function prepare(step) {
   const it = stepItem(step), skill = stepSkill(step);
   if (!it || (skill === "h" && !audioOk())) { step.q = null; return; }
   const card = S.cards[step.card] || Core.newCard(it, skill, today());
-  step.q = Core.question(card, it, { list: S.list, taught: taught() }, S.quiz.r, { top: !!(step.place || step.drill) });
+  step.q = Core.question(card, it, { list: S.list, taught: taught(), cards: S.cards }, S.quiz.r, { top: !!(step.place || step.drill) });
 }
 function advanceSkips() {
   const q = S.quiz; if (!q) return;
@@ -372,7 +375,7 @@ function record(step, outcome, extra) {
       if (!q.steps.some((s, i) => i > q.n && s.t === "teach" && s.item === it.id) && !before) q.steps.splice(q.n + 1, 0, { t: "teach", item: it.id }); }
     if (S.placements.has(it.id)) { S.placements.delete(it.id); S.db.doc("placements/" + it.id).delete().catch(() => { }); }
   } else if (step.drill && before && step.q.rung > before.rung) out = { card: JSON.parse(JSON.stringify(before)), rated: false, rating: null, move: null };
-  else out = Core.apply(before || Core.newCard(it, skill, t), it, res, t, now, S.F);
+  else out = Core.apply(before || Core.newCard(it, skill, t), it, res, t, now, S.F, step.q);
   const card = out.card;
   if (card) {
     if (extra.other && res !== "right") card.conf = { ...(card.conf || {}), [extra.other]: ((card.conf || {})[extra.other] || 0) + 1 };
@@ -462,7 +465,7 @@ function quizView() {
     const k = Core.isKanaKind(it.kind), mate = it.alike && S.list.find(o => o.alike === it.alike && o.id !== it.id && cardsOf(o.id).length);
     return top + `<div class="qmid ${it.kind}"><div class="stage"><h1 tabindex="-1">New ${SINGULAR[it.kind]}</h1>${face(it.jp)}
       ${k ? `<p style="font-size:26px;font-weight:600">${esc(it.romaji[0])}</p>` : `${reading(it) ? `<p class="rd" lang="ja">${esc(reading(it))}</p>` : ""}<p style="font-size:22px;font-weight:600">${esc(it.en)}</p>${isKanji(it) ? (() => { const ex = S.list.filter(o => (o.kind === "word" || o.kind === "phrase") && cardsOf(o.id).length && o.forms[0].includes(it.jp)).slice(0, 3); return ex.length ? `<p class="sm mute" lang="ja">${ex.map(o => esc(o.jp) + " (" + esc(o.readings[0]) + ")").join(" · ")}</p>` : ""; })() : `<p class="mute">${esc(it.romaji[0])}</p>`}`}
-      ${it.kind === "phrase" && it.chunks ? `<p class="sm mute" lang="ja">${it.chunks.map((c, i) => esc(c) + (it.chunkKana[i] !== c ? ` <span style="font-size:12px">(${esc(it.chunkKana[i])})</span>` : "")).join(" · ")}</p>` : ""}
+      ${parts(it)}
       ${it.hint ? `<p class="tip sm">${esc(it.hint)}</p>` : ""}${mate ? `<p class="tip sm mute" lang="ja">Not ${esc(mate.jp)}: ${esc(it.alikeNote || "")}</p>` : ""}
       ${hearBtn(it)}<p class="sm mute">${audioOk() ? "Say it aloud." : "Read it to yourself."}</p></div></div><div class="slot"><button class="btn" data-a="taught">Got it</button></div>`;
   }
@@ -473,7 +476,7 @@ function quizView() {
   const skill = stepSkill(s), qq = s.q, done = !!s.res;
   if (!s.shownAt) s.shownAt = Date.now();
   // typed feedback must fit above the keyboard: drop the prompt (the answer line repeats it), keep a filled cloze frame
-  const fb = done && qq.format !== "choose", frame = fb && qq.blank != null ? `<p class="frame" lang="ja">${it.chunks.map((c, i) => i === qq.blank ? `<b style="color:var(--h)">${esc(c)}</b>` : esc(c)).join("")}</p>` : "";
+  const fb = done && qq.format !== "choose", frame = fb && qq.blank != null ? `<p class="frame" lang="ja">${it.chunks.map((c, i) => i === qq.blank ? `<b style="color:var(--h)">${esc(c)}</b>` : esc(c)).join("")}</p>${it.chunkEn ? `<p class="sm mute gloss"><b lang="ja">${esc(it.chunks[qq.blank])}</b>${it.chunkKana[qq.blank] !== it.chunks[qq.blank] ? ` <span lang="ja">(${esc(it.chunkKana[qq.blank])})</span>` : ""}: ${esc(it.chunkEn[qq.blank])}</p>` : ""}` : "";
   let typing = false, stage = `<h1 tabindex="-1">${esc(label(it, skill, qq.format))}</h1>${fb ? frame : promptHtml(it, skill, qq, done)}`, body = "", slot = "";
   if (qq.format === "choose") {
     const kanaOpts = Core.isKanaKind(it.kind);

@@ -68,7 +68,7 @@
 
   /* Apply a graded first attempt to a card (§3 Moving, §6). res: right | near | wrong.
      F is the scheduler: { empty(nowIso), next(fsrsCard, nowIso, rating, cardId) }. */
-  C.apply = (card, item, res, today, now, F) => {
+  C.apply = (card, item, res, today, now, F, q) => {
     const c = JSON.parse(JSON.stringify(card)), top = C.ladder(item, c.skill).length - 1;
     c.seen = (c.seen || 0) + 1;
     if (c.last === today || c.intro === today) return { card: c, rated: false, rating: null, move: null };
@@ -77,20 +77,21 @@
     if (c.state === "learning") {
       if (res === "right") {
         c.miss = 0;
-        if (c.since < today) {
+        if (q && q.blank != null) c.got = [...new Set([...(c.got || []), q.blank])].sort((a, b) => a - b);
+        if (c.since < today && !(q && q.left > 0)) {
           if (c.rung >= top) { c.fsrs = F.next(c.fsrs || F.empty(now), now, "Good", c.id); c.state = "review"; rating = "Good"; move = "graduate"; }
           else { c.rung++; c.since = today; move = "up"; }
         }
       } else if (res === "wrong") {
         c.miss++;
-        if (c.miss >= 2) { if (c.rung > 0) { c.rung--; move = "down"; } c.miss = 0; c.since = today; }
+        if (c.miss >= 2) { if (c.rung > 0) { c.rung--; move = "down"; c.got = []; } c.miss = 0; c.since = today; }
       }
     } else {
       rating = res === "right" ? "Good" : res === "near" ? "Hard" : "Again";
       c.fsrs = F.next(c.fsrs, now, rating, c.id);
       if (rating === "Again") {
         c.lapses++; c.lapseRun++; c.state = "relearning";
-        if (c.lapseRun >= 2) { c.state = "learning"; c.rung = Math.max(0, top - 1); c.since = today; c.lapseRun = 0; c.miss = 0; move = "down"; }
+        if (c.lapseRun >= 2) { c.state = "learning"; c.rung = Math.max(0, top - 1); c.since = today; c.lapseRun = 0; c.miss = 0; c.got = []; move = "down"; }
       } else { c.lapseRun = 0; c.state = "review"; }
     }
     return { card: c, rated: true, rating, move };
@@ -254,12 +255,20 @@
     }
     const q = { format, rung };
     if (format === "cued") {
-      if (item.kind === "phrase") q.blank = item.blanks[(card.n || 0) % item.blanks.length];
+      if (item.kind === "phrase") { const need = C.clozeNeed(card, item, ctx); q.blank = need.length ? need[0] : item.blanks[(card.n || 0) % item.blanks.length]; q.left = Math.max(0, need.length - 1); }
       else { const k = [...item.readings[0]]; q.cue = k[0]; q.boxes = k.length - 1; }
     }
     return q;
   };
 
+  /* Phrase blanks still to recall on the Cued rung (§3): not yet recalled on this card, and not a word already in Review.
+     Parts with no known word come first, so the cloze tests what is new rather than what the frame gives away. */
+  C.clozeNeed = (card, item, ctx) => {
+    const got = card.got || [], ci = item.chunkItem || [], cards = ctx.cards || {};
+    const known = id => id && ["s", "r"].every(s => (cards[C.cardId(id, s)] || {}).state === "review");
+    const taught = id => id && ctx.taught && ctx.taught.has(id);
+    return item.blanks.filter(i => !got.includes(i) && !known(ci[i])).map((i, k) => [i, taught(ci[i]) ? 1 : 0, k]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(x => x[0]);
+  };
   /* A card can be asked when its ladder has a typed rung or a Choose question can be built from taught items (§5 rule 3).
      ctx: { list, taught: Set of taught item ids } */
   C.askable = (card, item, ctx) => C.ladder(item, card.skill).some(f => f !== "choose") || !!C.choice(card, item, ctx, C.rng(C.hash(card.id)));
@@ -295,7 +304,12 @@
     const fresh = [];
     const chosenText = () => fresh.filter(i => i.kind !== "kanji").map(i => i.forms[0]).join("");
     const taughtText = Object.keys(byItem).filter(id => ctx.items[id] && ctx.items[id].kind !== "kanji" && !C.isKanaKind(ctx.items[id].kind)).map(id => ctx.items[id].forms[0]).join("");
-    const take = it => { if (budget <= 0 || place.includes(it.id) || byItem[it.id]) return false;
+    const take = it => { if (budget <= 0 || place.includes(it.id) || byItem[it.id] || fresh.includes(it)) return false;
+      // a phrase's blanked parts that are words in the set are taught first (§7 Introduction order)
+      if (it.kind === "phrase" && it.chunkItem) {
+        const pre = [...new Set(it.blanks.map(i => ctx.items[it.chunkItem[i]]).filter(w => w && !byItem[w.id] && !fresh.includes(w)))];
+        if (pre.length >= budget || !pre.every(take) || budget <= 0) return false;
+      }
       if (it.kind === "kanji" && !(taughtText + chosenText()).includes(it.jp)) return false;
       if ((it.alike && blocked.has("a:" + it.alike)) || (it.apart && blocked.has("p:" + it.apart))) return false;
       fresh.push(it); budget--; if (it.alike) blocked.add("a:" + it.alike); if (it.apart) blocked.add("p:" + it.apart); return true; };
