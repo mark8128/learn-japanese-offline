@@ -67,19 +67,17 @@ async function boot() {
   const slow = setTimeout(() => { if (S.status === "loading") { S.status = "slow"; paint(); } }, 10000);
   try {
     if (!window.FSRS) throw { code: "scheduler", message: "The scheduler library did not load." };
-    S.db = window.claude && window.claude.use ? await window.claude.use("db") : null;
-    if (!S.db) { clearTimeout(slow); S.status = "nodb"; paint(); return; }
+    S.db = window.Store.db;
     const kinds = Object.keys(KIND), t = today();
-    const [itemSnaps, cardSnaps, cfg, places, sess] = await Promise.all([
+    const [itemSnaps, cardSnaps, places, sess] = await Promise.all([
       Promise.all(kinds.map(k => S.db.collection("items").where("kind", "==", k).limit(1000).get())),
       Promise.all(kinds.map(k => S.db.collection("cards").where("kind", "==", k).limit(1000).get())),
-      S.db.doc("config/schedule").get(), S.db.collection("placements").limit(1000).get(),
+      S.db.collection("placements").limit(1000).get(),
       S.db.collection("sessions").where("day", "==", t).limit(1000).get()]);
     S.items = {}; S.list = [];
     for (const snap of itemSnaps) for (const d of snap.docs) { const it = { ...d.data(), id: d.id }; S.items[it.id] = it; S.list.push(it); }
     S.list.sort((a, b) => a.id < b.id ? -1 : 1);
     S.cards = {}; for (const snap of cardSnaps) for (const d of snap.docs) S.cards[d.id] = JSON.parse(JSON.stringify(d.data()));
-    if (cfg.exists) S.cfg = { ...Core.DEFAULTS, ...cfg.data() };
     S.placements = new Set(places.docs.map(d => d.id));
     S.sessionsToday = sess.size;
     S.F = window.makeScheduler(window.FSRS, Core, S.cfg);
@@ -169,54 +167,59 @@ function learnView() {
   return `<div class="scroll"><div class="pad">${head}${card}${checks ? `<h2>Already know some?</h2><div class="checks">${checks}</div>` : ""}<h2>Quiz yourself</h2><div class="tiles">${tiles}</div>${deviceView()}</div></div>${nav("learn")}`;
 }
 
-/* ---------- this device: the offline copy keeps progress on the phone (window.claude.local, see offline/README.md) ---------- */
-const LOCAL = window.claude && window.claude.local;
-const OFF = { ready: ["ok", "Ready to use offline", "Works without a connection. Progress saves on this phone."],
-  wait: ["near", "Getting ready for offline…", "Keep this page open while online until this says ready."],
-  none: ["bad", "Offline not supported here", "This browser can't keep the app for offline use. Try Safari or Chrome."] };
-if (LOCAL) S.off = LOCAL.offline(st => { S.off = st; const e = $("#offst"); if (e) e.outerHTML = offRow(); });
-const offRow = () => { const [c, t, d] = OFF[S.off]; return `<div class="row dev" id="offst" role="status"><span><b><i class="dot ${c}"></i>${t}</b><span class="mute sm">${d}</span></span></div>`; };
-const whenText = iso => { try { return new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); } catch { return iso; } };
-function deviceView() {
-  if (!LOCAL) return "";
-  const last = lsGet("lj.backup"), r = S.restore;
-  const ask = r && r.sum ? `<div class="row dev ask" role="alert"><span><b>Replace progress on this phone?</b><span class="mute sm">The backup from ${esc(whenText(r.sum.exported))} has ${r.sum.cards} cards and ${r.sum.sessions} ${r.sum.sessions === 1 ? "session" : "sessions"}. What's on this phone now is replaced.</span>
-    <span class="pair" style="margin-top:12px"><button class="btn" data-a="restoreYes">Replace</button><button class="btn alt" data-a="restoreNo">Cancel</button></span></span></div>` : "";
-  return `<h2>This phone</h2><div class="checks">${offRow()}
-    <button class="row" data-a="backup"><span><b>Save a backup</b><span class="mute sm">${S.note && S.note.k === "backup" ? esc(S.note.t) : last ? "Last saved " + esc(whenText(last)) + "." : "Not saved yet. A backup file carries your progress back to the main app."}</span></span><span class="hue" aria-hidden="true">${I.next}</span></button>
-    ${ask || `<label class="row" tabindex="0" data-k="restore"><span><b>Restore from a backup</b><span class="mute sm ${S.note && S.note.k === "restoreBad" ? "bad" : ""}">${S.note && S.note.k.startsWith("restore") ? esc(S.note.t) : "Choose a backup file saved from this app."}</span></span><span class="hue" aria-hidden="true">${I.next}</span><input type="file" id="restore" accept=".json,application/json" hidden></label>`}</div>`;
-}
-const noteFor = (k, t) => { S.note = { k, t }; const sc = $(".scroll"), y = sc && sc.scrollTop; paint(); const n = $(".scroll"); if (n) n.scrollTop = y; };
-async function saveBackup() {
-  const b = await LOCAL.exportAll(), d = new Date(b.exported), name = "learn-japanese-backup-" + Core.day(d) + "-" + String(d.getHours()).padStart(2, "0") + String(d.getMinutes()).padStart(2, "0") + ".json";
-  const file = new File([JSON.stringify(b)], name, { type: "application/json" });
-  let how = "Saved to your downloads.";
-  try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: "Learn Japanese backup" }); how = "Shared."; }
-    else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
-  } catch (e) { if (e && e.name === "AbortError") return noteFor("backup", "Not saved: sharing was cancelled."); return noteFor("backup", "Couldn't save the file (" + (e && e.message || e) + ")."); }
-  lsSet("lj.backup", b.exported); noteFor("backup", how + " " + Object.keys(b.docs).filter(p => p.startsWith("cards/")).length + " cards, " + whenText(b.exported) + ".");
-}
-async function pickBackup(f) {
-  let b = null; try { b = JSON.parse(await f.text()); } catch { }
-  const sum = LOCAL.summary(b);
-  if (!sum) return noteFor("restoreBad", "“" + f.name + "” isn't a Learn Japanese backup. Nothing changed.");
-  S.note = null; S.restore = { b, sum }; paint(); const y = $("[data-a=restoreYes]"); if (y) y.focus();
-}
-async function restoreBackup() {
-  const r = S.restore; S.restore = null; if (!r) return;
-  try { await LOCAL.importAll(r.b); } catch (e) { return noteFor("restoreBad", "Restore failed: " + (e && e.message || e)); }
-  S.quiz = null; S.note = { k: "restore", t: "Restored " + r.sum.cards + " cards from " + whenText(r.sum.exported) + "." }; await boot();
-}
 function stateCard() {
   if (S.status === "loading") return `<div class="ph" role="status" aria-label="Loading"></div>`;
   const msg = {
-    slow: ["Still connecting", "Your progress hasn't loaded yet. Check the connection.", true],
-    nodb: ["Progress unavailable", "This view can't reach the app's database. Open the app from its claude.ai link while signed in.", false],
+    slow: ["Still loading", "This is taking longer than usual.", true],
     error: ["Couldn't load", S.err, true],
     empty: ["Content is on its way", "No lessons have been added yet. Content comes from the PC and appears here once it lands.", true]
   }[S.status];
   return `<div class="state" role="status"><h2>${esc(msg[0])}</h2><p class="mute">${esc(msg[1])}</p>${msg[2] ? `<button class="btn alt" data-a="retry">Retry</button>` : ""}</div>`;
+}
+
+/* ---------- this phone: offline readiness and syncing progress to GitHub (store.js) ---------- */
+const SY = window.Store.sync;
+const OFF = { ready: ["ok", "Ready to use offline", "Works without a connection."],
+  wait: ["near", "Getting ready for offline…", "Keep this page open while online until this says ready."],
+  none: ["bad", "Offline not supported here", "This browser can't keep the app for offline use. Try Chrome or Safari."] };
+S.off = window.Store.offline(st => { S.off = st; const e = $("#offst"); if (e) e.outerHTML = offRow(); });
+const offRow = () => { const [c, t, d] = OFF[S.off]; return `<div class="row dev" id="offst" role="status"><span><b><i class="dot ${c}"></i>${t}</b><span class="mute sm">${d}</span></span></div>`; };
+const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" }); };
+function syncRow() {
+  const st = SY.status(), f = S.syncForm;
+  if (f && f.choose) return `<div class="row dev ask" id="syncst" role="alert"><span><b>GitHub already has progress</b><span class="mute sm">It holds ${f.choose.remote} cards; this phone has ${f.choose.local}. Which should continue?</span>
+    <div class="pair" style="margin-top:12px"><button class="btn" data-a="useRemote">Use GitHub's</button><button class="btn alt" data-a="keepLocal">Keep this phone's</button></div>${f.err ? `<p class="sm bad" role="alert">${esc(f.err)}</p>` : ""}</span></div>`;
+  if (f) return `<form class="row dev ask" id="syncst" data-f="token"><div class="stack"><b>Save progress to GitHub</b>
+    <p class="mute sm">1. <a class="lnk" href="${SY.tokenUrl}" target="_blank" rel="noopener">Create a token on GitHub</a>. Under Repository access, choose Only select repositories, then <strong>learn-japanese-progress</strong>. Generate it and copy it.</p>
+    <p class="mute sm">2. Paste it here. It stays on this phone.</p>
+    <div class="field"><input id="tok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="GitHub token" placeholder="Paste the token" value="${esc(f.tok || "")}"><button class="btn" ${f.tok && !f.busy ? "" : "disabled"}>${f.busy ? "Checking…" : "Connect"}</button></div>
+    ${f.err ? `<p class="sm bad" role="alert">${esc(f.err)}</p>` : ""}<button type="button" class="linkish" data-a="syncCancel">Cancel</button></div></form>`;
+  if (st.state === "off") return `<button class="row" id="syncst" data-a="syncSetup"><span><b><i class="dot near"></i>Progress is only on this phone</b><span class="mute sm">Connect GitHub once and every answer saves to your private progress repo by itself, where the lesson planner reads it.</span></span><span class="hue" aria-hidden="true">${I.next}</span></button>`;
+  const [c, t, d] = {
+    synced: ["ok", "Progress saves to GitHub", "Last saved " + (st.last ? ago(st.last) : "just now") + "."],
+    pending: ["ok", "Progress saves to GitHub", "New answers upload in a moment."],
+    syncing: ["ok", "Saving to GitHub…", "Uploading new answers."],
+    waiting: ["near", "Waiting for a connection", "New answers are safe on this phone and upload once you're online."],
+    error: ["bad", "Can't save to GitHub", (st.err || "") + " Your progress is safe on this phone."]
+  }[st.state];
+  return `<div class="row dev" id="syncst" role="status"><span><b><i class="dot ${c}"></i>${t}</b><span class="mute sm">${esc(d)}</span>
+    <div class="acts">${st.state === "error" ? `<button class="linkish" data-a="syncSetup">Reconnect</button>` : st.pending && st.state !== "syncing" ? `<button class="linkish" data-a="syncNow">Upload now</button>` : ""}<button class="linkish" data-a="syncOff">Disconnect</button></div></span></div>`;
+}
+const paintSync = () => { const e = $("#syncst"); if (!e) return; const had = document.activeElement && e.contains(document.activeElement) && document.activeElement.dataset.a; e.outerHTML = syncRow(); if (had) { const b = $(`#syncst [data-a=${had}]`); if (b) b.focus(); } };
+SY.on(() => { if (!S.syncForm) paintSync(); });
+setInterval(() => { if (!S.syncForm) paintSync(); }, 30000);
+const deviceView = () => `<h2>This phone</h2><div class="checks">${offRow()}${syncRow()}</div>`;
+async function connectSync() {
+  const f = S.syncForm; if (!f || !f.tok || f.busy) return;
+  f.busy = true; f.err = ""; paintSync();
+  try { const r = await SY.connect(f.tok); if (r.choose) { S.syncForm = { choose: r }; paintSync(); $("[data-a=useRemote]").focus(); return; } S.syncForm = null; }
+  catch (e) { f.err = e.message; f.busy = false; paintSync(); const i = $("#tok"); if (i) i.focus(); return; }
+  paintSync(); const r = $("#syncst"); if (r) r.focus();
+}
+async function chooseSync(remote) {
+  const f = S.syncForm; f.err = "";
+  try { if (remote) { await SY.useRemote(); S.syncForm = null; await boot(); return; } await SY.keepLocal(); S.syncForm = null; paintSync(); }
+  catch (e) { f.err = e.message; paintSync(); }
 }
 
 /* ---------- Look up ---------- */
@@ -398,24 +401,6 @@ function undo() {
   delete s.res; s.shownAt = Date.now();
 }
 
-/* ---------- adjudication with sample (§4 step 3) ---------- */
-async function adjudicate(it, q, typed) {
-  let sample = null; try { sample = await window.claude.use("sample"); } catch { }
-  if (!sample) return null;
-  const t = Core.targets(it, q);
-  const prompt = `You grade one typed answer from a learner of Japanese. Reply with JSON only.
-Rubric: "right" if it means the same as the target in this situation, is natural Japanese and is polite (です/ます form or more polite); "near" if the meaning is right but it has a small spelling or form error, or is too casual; "wrong" otherwise.
-Target meaning: ${it.en}
-Accepted answers: ${[...t.forms, ...t.readings].join(" / ")}
-${q.blank != null ? "The learner typed only the missing part of: " + it.chunks.map((c, i) => i === q.blank ? "＿" : c).join("") + "\n" : ""}Learner's answer: ${typed}
-JSON shape: {"verdict":"right"|"near"|"wrong","reason":"one short sentence in English"}`;
-  try {
-    const v = await Promise.race([sample.json(prompt, { modelTier: "quick" }), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 15000))]);
-    if (v && ["right", "near", "wrong"].includes(v.verdict)) return { verdict: v.verdict, reason: String(v.reason || "").slice(0, 200) };
-  } catch { }
-  return null;
-}
-
 /* ---------- quiz screens ---------- */
 const segs = q => q.steps.map((s, i) => `<i class="${s.res ? (s.res.res === "right" ? "good" : s.res.res === "near" ? "near" : "miss") : i < q.n ? "seen" : i === q.n ? "on" : ""}"></i>`).join("");
 const label = (it, skill, fmt) => {
@@ -518,7 +503,7 @@ function quizView() {
     const val = done ? (s.res.typed || "") : (s.draft || "");
     const under = done ? `<p class="hint"></p>${s.res.typed ? `<button class="linkish" data-a="report" ${s.res.reported ? "disabled" : ""}>${s.res.reported ? "Reported" : "Report grading"}</button>` : ""}`
       : `<p class="hint" role="status">${s.hint ? esc(s.hint) : ""}</p><button class="linkish" data-a="showme">Show me</button>`;
-    body = `<div class="under">${under}</div><form class="field" data-f="check" novalidate><input id="ans" ${romaji ? 'lang="en" placeholder="Type the sound in letters"' : 'lang="ja" placeholder="Type in Japanese"'} value="${esc(val)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="${done ? "next" : "done"}" aria-label="Your answer"><button class="btn" type="submit" ${done || val.trim() ? "" : "disabled"}>${done ? "Continue" : s.checking ? "Checking…" : "Check"}</button></form>`;
+    body = `<div class="under">${under}</div><form class="field" data-f="check" novalidate><input id="ans" ${romaji ? 'lang="en" placeholder="Type the sound in letters"' : 'lang="ja" placeholder="Type in Japanese"'} value="${esc(val)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="${done ? "next" : "done"}" aria-label="Your answer"><button class="btn" type="submit" ${done || val.trim() ? "" : "disabled"}>${done ? "Continue" : "Check"}</button></form>`;
     typing = true;
   }
   return top + `<div class="qmid ${it.kind} ${typing ? "typing" : ""} ${typing && done ? "done" : ""}"><div class="stage">${stage}</div>${body}</div>${slot ? `<div class="slot">${slot}</div>` : ""}`;
@@ -542,22 +527,14 @@ function endView() {
 /* ---------- answering ---------- */
 async function check(raw) {
   const q = S.quiz, s = q.steps[q.n], it = stepItem(s);
-  if (s.res || s.checking) return;
+  if (s.res) return;
   let g = Core.grade(it, S.cards[s.card] || {}, s.q, raw, { list: S.list });
   if (g.outcome === "empty") return;
   if (g.outcome === "keyboard") { s.hint = "Switch to the Japanese keyboard, then type it again."; s.draft = raw; repaintQuiz("#ans"); return; }
   if (g.outcome === "digits") { s.hint = "Type the reading in kana, not digits."; s.draft = raw; repaintQuiz("#ans"); return; }
   s.hint = "";
-  let reason = null;
-  if (g.outcome === "unlisted") {
-    s.checking = true; s.draft = raw; repaintQuiz();
-    const v = await adjudicate(it, s.q, raw);
-    s.checking = false;
-    if (S.quiz !== q || q.steps[q.n] !== s) return;
-    if (v) { g = { ...g, outcome: v.verdict === "right" ? "adjudicated" : v.verdict === "near" ? "near" : "wrong", err: v.verdict === "near" ? ["unlisted"] : [] }; reason = v.reason; }
-    else g = { ...g, outcome: "near", err: ["unlisted"] };
-  }
-  record(s, g.outcome, { typed: raw, norm: g.norm, err: g.err, other: g.other, expect: g.expect, reason });
+  if (g.outcome === "unlisted") g = { ...g, outcome: "near", err: ["unlisted"] };
+  record(s, g.outcome, { typed: raw, norm: g.norm, err: g.err, other: g.other, expect: g.expect });
   if (s.check && s.res.res === "right") { repaintQuiz(); setTimeout(() => { if (S.quiz === q && q.steps[q.n] === s) toNext(); }, 650); return; }
   repaintQuiz();
 }
@@ -661,17 +638,18 @@ const A = {
   again() { const q = S.quiz, missed = []; for (const s of q.steps) if (s.t === "ask" && s.res && !s.retry && s.res.res !== "right" && !missed.includes(s.card)) missed.push(s.card);
     newRun("practice", "Retry", missed.map(c => ({ t: "ask", card: c }))); advanceSkips(); paint(true); repaintQuiz(); },
   finish() { finishRun(); S.quiz = null; back("learn"); },
-  backup() { saveBackup(); }, restoreYes() { restoreBackup(); }, restoreNo() { S.restore = null; paint(); const l = $("[data-k=restore]"); if (l) l.focus(); },
+  syncSetup() { S.syncForm = {}; paintSync(); $("#tok").focus(); }, syncCancel() { S.syncForm = null; paintSync(); const b = $("[data-a=syncSetup]"); if (b) b.focus(); },
+  syncNow() { SY.push(); }, syncOff() { SY.disconnect(); }, useRemote() { chooseSync(true); }, keepLocal() { chooseSync(false); },
   hear(v, b) { speak(sayText(S.items[v]), b && b.classList.contains("hear") ? b : null); }
 };
 $("#root").addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (!b || b.disabled || (b.classList.contains("veil") && e.target !== b)) return; A[b.dataset.a](b.dataset.v, b); });
-$("#root").addEventListener("submit", e => { e.preventDefault(); if (e.target.dataset.f !== "check") return;
+$("#root").addEventListener("submit", e => { e.preventDefault(); if (e.target.dataset.f === "token") return connectSync(); if (e.target.dataset.f !== "check") return;
   const s = S.quiz && S.quiz.steps[S.quiz.n]; if (s && s.res) { if (!(s.check && s.res.res === "right")) toNext(); return; }
   const i = $("#ans"); if (i && i.value.trim()) check(i.value); });
 /* taps on buttons beside the answer field must not take focus from it, or the keyboard closes */
 $("#root").addEventListener("mousedown", e => { if (e.target.closest(".typing button") && document.activeElement && document.activeElement.id === "ans") e.preventDefault(); });
-$("#root").addEventListener("change", e => { if (e.target.id === "restore" && e.target.files[0]) pickBackup(e.target.files[0]); });
 $("#root").addEventListener("input", e => {
+  if (e.target.id === "tok") { S.syncForm.tok = e.target.value.trim(); S.syncForm.err = ""; const b = $("#syncst .field .btn"); if (b) b.disabled = !S.syncForm.tok; return; }
   if (e.target.id === "ans") { const s = S.quiz.steps[S.quiz.n]; if (s.res) return; s.draft = e.target.value; if (s.hint && !Core.hasLatin(e.target.value)) { s.hint = ""; $(".hint").textContent = ""; } const b = $(".field .btn"); if (b) b.disabled = !e.target.value.trim(); return; }
   if (e.target.id !== "find") return;
   S.find = e.target.value; $("#res").innerHTML = results(); $("#res").scrollTop = 0; $("[data-a=clear]").hidden = !S.find;
@@ -679,12 +657,16 @@ $("#root").addEventListener("input", e => {
 });
 addEventListener("keydown", e => {
   if (e.key === "Enter" && e.target.id === "find") return e.target.blur();
-  if ((e.key === "Enter" || e.key === " ") && e.target.dataset && e.target.dataset.k === "restore") { e.preventDefault(); $("#restore").click(); return; }
   if (e.key === "Enter" && e.target.id === "ans" && e.isComposing) { e.preventDefault(); return; }
   if (e.key === "Escape") { if (S.full) A.unfull(); else if ($(".sheet")) A.close(); else if (S.find) A.clear(); }
   if (S.base === "quiz" && !$(".sheet") && e.target.tagName !== "INPUT" && /^[1-4]$/.test(e.key)) { const o = $$(".opt:not([disabled])")[e.key - 1]; if (o) o.click(); }
 });
 addEventListener("hashchange", route);
+/* a new version, once cached, takes over: reload into it, but never in the middle of a quiz */
+let update = false;
+const applyUpdate = () => { if (update && !(S.quiz && !S.quiz.done) && !pending()) location.reload(); };
+if ("serviceWorker" in navigator && navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener("controllerchange", () => { update = true; applyUpdate(); });
+addEventListener("hashchange", applyUpdate);
 /* keep the answer field above the on-screen keyboard where the browser reports it */
 { const vv = window.visualViewport, root = document.documentElement;
   const fit = () => { if (!vv) return; if (innerHeight - vv.height > 80) { root.style.setProperty("--app-h", Math.round(vv.height) + "px"); root.style.setProperty("--kb-top", Math.round(vv.height) + "px"); scrollTo(0, 0); } else { root.style.removeProperty("--app-h"); root.style.removeProperty("--kb-top"); } };

@@ -252,7 +252,7 @@
   };
 
   /* ---------- session plan (§7) ---------- */
-  C.DEFAULTS = { retention: 0.9, maxInterval: 365, sessionAnswers: 40, reviewCap: 30, newPerSession: 5, newPerDay: 0, kanaPerSession: 3, kataGate: 0.8 };
+  C.DEFAULTS = { retention: 0.9, maxInterval: 365, sessionAnswers: 40, reviewCap: 30, newPerSession: 5, newPerDay: 0, kanaPerSession: 3, kataGate: 0 };
   /* ctx: { list, items, cards, today, now, seed, cfg, audio, placements, R(card) } */
   C.plan = ctx => {
     const r = C.rng(ctx.seed), cfg = { ...C.DEFAULTS, ...(ctx.cfg || {}) }, today = ctx.today;
