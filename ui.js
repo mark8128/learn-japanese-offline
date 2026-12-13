@@ -123,7 +123,8 @@ function preview(mode = S.mode, seed = 1) {
   return Core.plan({ list: S.list, items: S.items, cards: S.cards, today: t, now, seed, cfg: S.cfg, audio: audioOk(), placements: [...S.placements], R: c => S.F.R(c, now), mode });
 }
 function nextDue() {
-  const days = Object.values(S.cards).filter(c => c.state !== "suspended" && (c.skill !== "h" || audioOk())).map(Core.dueDay).sort();
+  const ctx = { list: S.list, taught: taught() };
+  const days = Object.values(S.cards).filter(c => c.state !== "suspended" && S.items[c.item] && (c.skill !== "h" || audioOk()) && Core.askable(c, S.items[c.item], ctx)).map(Core.dueDay).sort();
   return days[0];
 }
 const niceDay = d => { const t = today(); if (d <= Core.addDays(t, 1)) return d <= t ? "today" : "tomorrow"; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" }); };

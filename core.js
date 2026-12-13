@@ -237,7 +237,7 @@
     let rung = opts.top ? lad.length - 1 : Math.min(card.rung, lad.length - 1);
     let format = lad[rung];
     if (format === "choose") {
-      const ch = C.choice(card, item, ctx, r);
+      const ch = C.choice(card, item, ctx, r) || C.choice(card, item, ctx, C.rng(C.hash(card.id)));
       if (ch) return { format, rung, options: ch.options };
       const typed = lad.findIndex((f, i) => i > rung && f !== "choose");
       if (typed < 0) return null;
@@ -251,6 +251,10 @@
     return q;
   };
 
+  /* A card can be asked when its ladder has a typed rung or a Choose question can be built from taught items (§5 rule 3).
+     ctx: { list, taught: Set of taught item ids } */
+  C.askable = (card, item, ctx) => C.ladder(item, card.skill).some(f => f !== "choose") || !!C.choice(card, item, ctx, C.rng(C.hash(card.id)));
+
   /* ---------- session plan (§7) ---------- */
   C.DEFAULTS = { retention: 0.9, maxInterval: 365, sessionAnswers: 40, reviewCap: 30, newPerSession: 5, newPerDay: 0, kanaPerSession: 3, kataGate: 0 };
   /* ctx: { list, items, cards, today, now, seed, cfg, audio, placements, R(card) } */
@@ -258,7 +262,8 @@
     const r = C.rng(ctx.seed), cfg = { ...C.DEFAULTS, ...(ctx.cfg || {}) }, today = ctx.today;
     const cards = Object.values(ctx.cards).filter(c => ctx.items[c.item]);
     const byItem = {}; for (const c of cards) (byItem[c.item] = byItem[c.item] || []).push(c);
-    const okSkill = c => c.skill !== "h" || ctx.audio;
+    const qctx = { list: ctx.list, taught: new Set(Object.keys(byItem)) };
+    const okSkill = c => (c.skill !== "h" || ctx.audio) && C.askable(c, ctx.items[c.item], qctx);
     const due = cards.filter(c => C.isDue(c, today) && okSkill(c)).sort((a, b) => a.id < b.id ? -1 : 1);
     // one card per item: learning before review, then Say, Read, Hear
     const place = (ctx.placements || []).filter(id => ctx.items[id] && !(byItem[id] && byItem[id].every(c => c.state === "review")));
@@ -304,7 +309,7 @@
       for (const it of C.shuffle(grp, r)) {
         const sk = C.SKILLS[it.kind];
         steps.push({ t: "ask", card: C.cardId(it.id, sk[0]), item: it.id, intro: true });
-        if (sk.includes("r") && sk[0] !== "r") later.push({ at: steps.length + 10, step: { t: "ask", card: C.cardId(it.id, "r"), item: it.id, intro: true } });
+        if (sk.includes("r") && sk[0] !== "r" && C.askable({ id: C.cardId(it.id, "r"), skill: "r" }, it, { list: ctx.list, taught: new Set([...qctx.taught, ...fresh.map(f => f.id)]) })) later.push({ at: steps.length + 10, step: { t: "ask", card: C.cardId(it.id, "r"), item: it.id, intro: true } });
       }
     }
     steps.push(...queue);
