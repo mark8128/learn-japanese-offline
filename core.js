@@ -313,12 +313,14 @@
       if (it.kind === "kanji" && !(taughtText + chosenText()).includes(it.jp)) return false;
       if ((it.alike && blocked.has("a:" + it.alike)) || (it.apart && blocked.has("p:" + it.apart))) return false;
       fresh.push(it); budget--; if (it.alike) blocked.add("a:" + it.alike); if (it.apart) blocked.add("p:" + it.apart); return true; };
-    const unseen = k => ctx.list.filter(i => i.kind === k && !byItem[i.id]).sort((a, b) => a.order - b.order);
+    // items queued with a \`next\` rank come first, in that order; the rest by content order (§7 Introduction order)
+    const seq = i => i.next != null ? i.next - 1e6 : i.order;
+    const unseen = k => ctx.list.filter(i => i.kind === k && !byItem[i.id]).sort((a, b) => seq(a) - seq(b));
     const hira = ctx.list.filter(i => i.kind === "hira");
     const hiraFamiliar = !cfg.kataGate || (hira.length && hira.filter(i => C.level(byItem[i.id] || []) >= 2).length / hira.length >= cfg.kataGate);
     let kana = 0;
     for (const it of [...unseen("hira"), ...(hiraFamiliar ? unseen("kata") : [])]) { if (kana >= cfg.kanaPerSession || budget <= 0) break; if (take(it)) kana++; }
-    for (const it of [...unseen("word"), ...unseen("phrase"), ...unseen("kanji")].sort((a, b) => a.order - b.order || (a.kind < b.kind ? -1 : 1))) { if (budget <= 0) break; take(it); }
+    for (const it of [...unseen("word"), ...unseen("phrase"), ...unseen("kanji")].sort((a, b) => seq(a) - seq(b) || (a.kind < b.kind ? -1 : 1))) { if (budget <= 0) break; take(it); }
     // steps
     const it = c => ctx.items[c.item], kanaKey = f => c => C.isKanaKind(it(c).kind) ? it(c).kind + f(it(c)) : null;
     const queue = C.unpattern(reviews, r, [kanaKey(i => i.row), kanaKey(i => i.col), c => C.isKanaKind(it(c).kind) ? null : it(c).topic]).map(c => ({ t: "ask", card: c.id }));
