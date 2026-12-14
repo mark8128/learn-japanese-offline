@@ -276,7 +276,7 @@ function itemSheet(it) {
   return `<div class="shead">${l ? `<button class="ib" data-a="step" data-v="-1" aria-label="Previous" ${n ? "" : "disabled"}>${I.prev}</button><button class="ib" data-a="step" data-v="1" aria-label="Next" ${n < l.length - 1 ? "" : "disabled"}>${I.next}</button>` : '<span class="ib"></span>'}<h2 class="hue" style="flex:1;text-align:center;${l ? "padding-right:44px" : ""}">${esc(KIND[it.kind][0].replace(/s$/, ""))}</h2><button class="ib" data-a="close" aria-label="Close">${I.x}</button></div>
   <div class="face">${face(it.jp)}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(it.en)}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>
   ${isKanji(it) ? examples(it) : ""}
-  ${it.kind === "phrase" && it.chunkEn ? `<div class="sect"><h3>Word by word</h3>${parts(it)}</div>` : ""}
+  ${it.kind === "phrase" && it.chunkEn ? `<div class="sect"><h3>Word by word</h3>${parts(it)}${it.hint ? `<p class="sm mute" style="margin-top:8px" lang="ja">${esc(it.hint)}</p>` : ""}</div>` : ""}
   ${mates.length ? `<div class="sect"><h3>Easily confused with</h3><div class="chips">${mates.map(o => chip(o, o.romaji[0])).join("")}</div>${it.alikeNote ? `<p class="sm" style="margin-top:8px" lang="ja">${esc(it.alikeNote)}</p>` : ""}</div>` : ""}
   ${other ? `<div class="sect"><h3>Same sound in ${KIND[other.kind][0].toLowerCase()}</h3><div class="chips">${chip(other, other.romaji[0])}</div></div>` : ""}
   <div class="sect"><h3>How well you know it</h3><div class="lvl"><b>${Core.LEVELS[lv]}</b>${bar(lv)}</div><div class="skills">${skills}</div>
@@ -375,7 +375,7 @@ function record(step, outcome, extra) {
       if (!q.steps.some((s, i) => i > q.n && s.t === "teach" && s.item === it.id) && !before) q.steps.splice(q.n + 1, 0, { t: "teach", item: it.id }); }
     if (S.placements.has(it.id)) { S.placements.delete(it.id); S.db.doc("placements/" + it.id).delete().catch(() => { }); }
   } else if (step.drill && before && step.q.rung > before.rung) out = { card: JSON.parse(JSON.stringify(before)), rated: false, rating: null, move: null };
-  else out = Core.apply(before || Core.newCard(it, skill, t), it, res, t, now, S.F, step.q);
+  else out = Core.apply(before || Core.newCard(it, skill, t), it, res, t, now, S.F, step.q, extra.norm);
   const card = out.card;
   if (card) {
     if (extra.other && res !== "right") card.conf = { ...(card.conf || {}), [extra.other]: ((card.conf || {})[extra.other] || 0) + 1 };
@@ -500,6 +500,7 @@ function quizView() {
         ${r.res !== "right" && r.typed && typedKana ? diffTiles(r.norm, right) : ""}
         ${r.res === "near" && r.err && r.err.length ? `<p class="sm" style="color:var(--near)">${r.err.map(e => esc(RULE[e] || e)).join(" · ")}</p>` : ""}
         ${r.reason ? `<p class="sm mute tip">${esc(r.reason)}</p>` : ""}
+        ${r.res !== "right" && it.ask && qq.blank == null ? `<p class="sm mute tip" lang="ja">${esc(it.hint)}</p>` : ""}
         ${r.other ? `<p class="mute tip">${whatItIs(S.items[r.other])}</p>` : ""}
         ${answerLine(it)}${hearBtn(it)}</div>`;
     }

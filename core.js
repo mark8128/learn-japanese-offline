@@ -68,30 +68,32 @@
 
   /* Apply a graded first attempt to a card (§3 Moving, §6). res: right | near | wrong.
      F is the scheduler: { empty(nowIso), next(fsrsCard, nowIso, rating, cardId) }. */
-  C.apply = (card, item, res, today, now, F, q) => {
+  C.apply = (card, item, res, today, now, F, q, norm) => {
     const c = JSON.parse(JSON.stringify(card)), top = C.ladder(item, c.skill).length - 1;
     c.seen = (c.seen || 0) + 1;
     if (c.last === today || c.intro === today) return { card: c, rated: false, rating: null, move: null };
     c.last = today; c.n = (c.n || 0) + 1;
+    // a wrong whole-phrase answer: remember which blankable chunks it lacked, so a later cloze drills those (§3 Phrase cloze)
+    if (res !== "right" && item.kind === "phrase" && !(q && q.blank != null)) c.weak = C.missedChunks(item, norm);
     let rating = null, move = null;
     if (c.state === "learning") {
       if (res === "right") {
         c.miss = 0;
-        if (q && q.blank != null) c.got = [...new Set([...(c.got || []), q.blank])].sort((a, b) => a - b);
+        if (q && q.blank != null) { c.got = [...new Set([...(c.got || []), q.blank])].sort((a, b) => a - b); if (c.weak) c.weak = c.weak.filter(i => i !== q.blank); }
         if (c.since < today && !(q && q.left > 0)) {
           if (c.rung >= top) { c.fsrs = F.next(c.fsrs || F.empty(now), now, "Good", c.id); c.state = "review"; rating = "Good"; move = "graduate"; }
           else { c.rung++; c.since = today; move = "up"; }
         }
       } else if (res === "wrong") {
         c.miss++;
-        if (c.miss >= 2) { if (c.rung > 0) { c.rung--; move = "down"; c.got = []; } c.miss = 0; c.since = today; }
+        if (c.miss >= 2) { if (c.rung > 0) { c.rung--; move = "down"; c.got = C.keptChunks(item, c.weak); } c.miss = 0; c.since = today; }
       }
     } else {
       rating = res === "right" ? "Good" : res === "near" ? "Hard" : "Again";
       c.fsrs = F.next(c.fsrs, now, rating, c.id);
       if (rating === "Again") {
         c.lapses++; c.lapseRun++; c.state = "relearning";
-        if (c.lapseRun >= 2) { c.state = "learning"; c.rung = Math.max(0, top - 1); c.since = today; c.lapseRun = 0; c.miss = 0; c.got = []; move = "down"; }
+        if (c.lapseRun >= 2) { c.state = "learning"; c.rung = Math.max(0, top - 1); c.since = today; c.lapseRun = 0; c.miss = 0; c.got = C.keptChunks(item, c.weak); move = "down"; }
       } else { c.lapseRun = 0; c.state = "review"; }
     }
     return { card: c, rated: true, rating, move };
@@ -263,11 +265,19 @@
 
   /* Phrase blanks still to recall on the Cued rung (§3): not yet recalled on this card, and not a word already in Review.
      Parts with no known word come first, so the cloze tests what is new rather than what the frame gives away. */
+  /* Blankable chunks a typed whole-phrase answer lacks; null when there is no typed answer to judge. */
+  C.missedChunks = (item, norm) => {
+    if (!norm || !item.chunks) return null;
+    const a = C.toHira(C.norm(norm));
+    return item.blanks.filter(i => !a.includes(C.toHira(C.norm(item.chunks[i]))) && !a.includes(C.toHira(C.norm(item.chunkKana[i]))));
+  };
+  /* After falling back to the Cued rung, chunks the failed answer got right count as recalled, so the cloze drills the misses. */
+  C.keptChunks = (item, weak) => weak && weak.length ? item.blanks.filter(i => !weak.includes(i)) : [];
   C.clozeNeed = (card, item, ctx) => {
-    const got = card.got || [], ci = item.chunkItem || [], cards = ctx.cards || {};
+    const got = card.got || [], ci = item.chunkItem || [], cards = ctx.cards || {}, weak = card.weak || [];
     const known = id => id && ["s", "r"].every(s => (cards[C.cardId(id, s)] || {}).state === "review");
     const taught = id => id && ctx.taught && ctx.taught.has(id);
-    return item.blanks.filter(i => !got.includes(i) && !known(ci[i])).map((i, k) => [i, taught(ci[i]) ? 1 : 0, k]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(x => x[0]);
+    return item.blanks.filter(i => !got.includes(i) && !known(ci[i])).map((i, k) => [i, weak.includes(i) ? -1 : taught(ci[i]) ? 1 : 0, k]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(x => x[0]);
   };
   /* A card can be asked when its ladder has a typed rung or a Choose question can be built from taught items (§5 rule 3).
      ctx: { list, taught: Set of taught item ids } */
