@@ -28,7 +28,7 @@ const S = { status: "loading", db: null, items: {}, list: [], cards: {}, cfg: { 
 const today = () => Core.day(new Date());
 const nowIso = () => new Date().toISOString();
 const audioOk = () => !!S.voice && !S.quiet;
-const cardsOf = id => Core.SKILLS[S.items[id].kind].map(s => S.cards[Core.cardId(id, s)]).filter(Boolean);
+const cardsOf = id => Core.skillsOf(S.items[id]).map(s => S.cards[Core.cardId(id, s)]).filter(Boolean);
 const levelOf = id => Core.level(cardsOf(id));
 const taught = () => new Set(Object.values(S.cards).map(c => c.item));
 const ofKind = k => S.list.filter(i => i.kind === k).sort((a, b) => a.order - b.order);
@@ -103,7 +103,7 @@ function speak(text, btn) {
   } catch { }
 }
 const sayText = it => it.readings ? it.readings[0] : it.jp;
-const hearBtn = it => audioOk() ? `<button class="hear" data-a="hear" data-v="${esc(it.id)}">${I.snd}<span>Hear it</span></button>` : "";
+const hearBtn = it => it.gen && !it.inst ? "" : audioOk() ? `<button class="hear" data-a="hear" data-v="${esc(it.id)}">${I.snd}<span>Hear it</span></button>` : "";
 const quietBtn = () => `<button class="quiet" data-a="quiet" aria-pressed="${S.quiet}" aria-label="Quiet mode, ${S.quiet ? "on" : "off"}">${S.quiet ? I.mute : I.snd}<span>${S.quiet ? "Quiet" : "Sound"}</span></button>`;
 
 /* ---------- pieces ---------- */
@@ -119,7 +119,7 @@ const MODES = { mixed: "Mixed", review: "Review", new: "New", recall: "Recall" }
 const DRILL_N = 20;
 function preview(mode = S.mode, seed = 1) {
   const now = nowIso(), t = today();
-  if (mode === "recall") { const steps = Core.drill(S.cards, S.items, seed, DRILL_N); return { steps, fresh: [], place: [], reviews: 0, due: 0, drill: true }; }
+  if (mode === "recall") { const steps = Core.drill(S.cards, S.items, seed, DRILL_N, today()); return { steps, fresh: [], place: [], reviews: 0, due: 0, drill: true }; }
   return Core.plan({ list: S.list, items: S.items, cards: S.cards, today: t, now, seed, cfg: S.cfg, audio: audioOk(), placements: [...S.placements], R: c => S.F.R(c, now), mode });
 }
 function nextDue() {
@@ -272,10 +272,11 @@ function itemSheet(it) {
   const other = k ? S.list.find(o => o.kind !== it.kind && Core.isKanaKind(o.kind) && o.id.slice(1) === it.id.slice(1)) : null;
   const chip = (o, t) => `<button class="chip" data-a="swap" data-v="${esc(o.id)}"><span lang="ja">${esc(o.jp)}</span><small>${esc(t)}</small></button>`;
   const placed = S.placements.has(it.id), allReview = cs.length && cs.every(c => c.state === "review");
-  const skills = Core.SKILLS[it.kind].filter(s => s !== "h" || S.voice).map(s => `<span>${Core.SKILL_NAME[s]}: <b>${esc(describeCard(S.cards[Core.cardId(it.id, s)]))}</b></span>`).join("");
+  const skills = Core.skillsOf(it).filter(s => s !== "h" || S.voice).map(s => `<span>${Core.SKILL_NAME[s]}: <b>${esc(describeCard(S.cards[Core.cardId(it.id, s)]))}</b></span>`).join("");
   return `<div class="shead">${l ? `<button class="ib" data-a="step" data-v="-1" aria-label="Previous" ${n ? "" : "disabled"}>${I.prev}</button><button class="ib" data-a="step" data-v="1" aria-label="Next" ${n < l.length - 1 ? "" : "disabled"}>${I.next}</button>` : '<span class="ib"></span>'}<h2 class="hue" style="flex:1;text-align:center;${l ? "padding-right:44px" : ""}">${esc(KIND[it.kind][0].replace(/s$/, ""))}</h2><button class="ib" data-a="close" aria-label="Close">${I.x}</button></div>
   <div class="face">${face(it.jp)}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(it.en)}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>
   ${isKanji(it) ? examples(it) : ""}
+  ${it.gen ? (() => { const ex = [1, 2, 3].map(k => Core.instance(it, Core.hash(it.id + k))); return `<div class="sect"><h3>How it works</h3><p class="sm" lang="ja">${esc(it.hint)}</p><dl class="parts" style="margin-top:8px">${ex.map(e => `<div><dt lang="ja">${esc(e.jp)}<small>${esc(e.readings[0])}</small></dt><dd>${esc(e.en)}</dd></div>`).join("")}</dl><p class="sm mute" style="margin-top:8px">Each question uses a new number.</p></div>`; })() : ""}
   ${it.kind === "phrase" && it.chunkEn ? `<div class="sect"><h3>Word by word</h3>${parts(it)}${it.hint ? `<p class="sm mute" style="margin-top:8px" lang="ja">${esc(it.hint)}</p>` : ""}</div>` : ""}
   ${mates.length ? `<div class="sect"><h3>Easily confused with</h3><div class="chips">${mates.map(o => chip(o, o.romaji[0])).join("")}</div>${it.alikeNote ? `<p class="sm" style="margin-top:8px" lang="ja">${esc(it.alikeNote)}</p>` : ""}</div>` : ""}
   ${other ? `<div class="sect"><h3>Same sound in ${KIND[other.kind][0].toLowerCase()}</h3><div class="chips">${chip(other, other.romaji[0])}</div></div>` : ""}
@@ -331,7 +332,13 @@ function startSession() {
   openQuiz();
 }
 function openQuiz() { advanceSkips(); if (location.hash === "#quiz") route(); else go("quiz"); }
-const stepItem = s => S.items[s.item || (S.cards[s.card] && S.cards[s.card].item) || (s.card ? s.card.slice(0, s.card.lastIndexOf(".")) : "")];
+const stepItem = s => {
+  if (s.inst) return s.inst;
+  const it = S.items[s.item || (S.cards[s.card] && S.cards[s.card].item) || (s.card ? s.card.slice(0, s.card.lastIndexOf(".")) : "")];
+  // a generated number item gets this step's own number, fixed by the session seed and the step's place (learning.md §2, Number patterns)
+  if (it && it.gen && S.quiz) s.inst = Core.instance(it, Core.hash(S.quiz.id + ":" + S.quiz.steps.indexOf(s) + ":" + (s.card || s.item)));
+  return s.inst || it;
+};
 const stepSkill = s => s.card ? s.card.slice(s.card.lastIndexOf(".") + 1) : null;
 /* Build each question once, when first shown; skip what can't be asked now. */
 function prepare(step) {
@@ -357,7 +364,7 @@ function finishRun() {
 }
 function teachItem(it) {
   const t = today();
-  for (const s of Core.SKILLS[it.kind]) { const id = Core.cardId(it.id, s); if (!S.cards[id]) { S.cards[id] = Core.newCard(it, s, t); save("cards/" + id, S.cards[id]); } }
+  for (const s of Core.skillsOf(it)) { const id = Core.cardId(it.id, s); if (!S.cards[id]) { S.cards[id] = Core.newCard(it, s, t); save("cards/" + id, S.cards[id]); } }
 }
 function snapshot(c) { return c ? { state: c.state, rung: c.rung, S: c.fsrs ? +c.fsrs.stability.toFixed(3) : null, D: c.fsrs ? +c.fsrs.difficulty.toFixed(3) : null } : null; }
 /* Record an answer: update the card by the ladder and FSRS, log it, requeue misses. */
@@ -368,7 +375,7 @@ function record(step, outcome, extra) {
   let out, R = before && before.fsrs ? +S.F.R(before, now).toFixed(4) : null;
   if (step.check) {
     out = res === "right" ? { card: Core.place(it, skill, true, t, now, S.F), rated: true, rating: "Easy", move: "placed" } : { card: null, rated: false, rating: null, move: null };
-    if (res === "right") for (const sk of Core.SKILLS[it.kind]) if (sk !== skill) { const c2 = Core.place(it, sk, true, t, now, S.F, "Good"); S.cards[c2.id] = c2; save("cards/" + c2.id, c2); }
+    if (res === "right") for (const sk of Core.skillsOf(it)) if (sk !== skill) { const c2 = Core.place(it, sk, true, t, now, S.F, "Good"); S.cards[c2.id] = c2; save("cards/" + c2.id, c2); }
   } else if (step.place) {
     if (res === "right") out = { card: Core.place(it, skill, true, t, now, S.F), rated: true, rating: "Easy", move: "placed" };
     else { out = { card: before && before.state !== "review" ? Core.apply(before, it, res, t, now, S.F).card : Core.newCard(it, skill, t), rated: false, rating: null, move: null };
@@ -383,22 +390,22 @@ function record(step, outcome, extra) {
   }
   const ans = { step: q.n, t: now, card: step.card, skill, rung: step.q.rung, format: step.q.format, options: step.q.options || null, pick: extra.pick, typed: extra.typed,
     norm: extra.norm, outcome, err: extra.err || [], other: extra.other || null, reason: extra.reason || null, ms: Date.now() - (step.shownAt || Date.now()),
-    first: out.rated, rating: out.rating, move: out.move, before: snapshot(before), after: snapshot(card), R, place: !!step.place, quiet: S.quiet };
+    first: out.rated, rating: out.rating, move: out.move, before: snapshot(before), after: snapshot(card), R, place: !!step.place, quiet: S.quiet, ...(it.inst ? { inst: { jp: it.jp, ans: it.ans } } : {}) };
   q.doc.answers.push(ans); save("sessions/" + q.id, q.doc);
   step.res = { outcome, res, ...extra, before, ansIndex: q.doc.answers.length - 1, inserted: [] };
   // requeue misses and near misses; keep new items until right twice
   const ins = (at, st) => { at = Math.min(q.steps.length, at); q.steps.splice(at, 0, st); step.res.inserted.push(st); };
-  if (res !== "right" && !step.check) ins(q.n + Core.int(q.r, 3, 6), { t: "ask", card: step.card, item: it.id, retry: true });
+  if (res !== "right" && !step.check) ins(q.n + Core.int(q.r, 3, 6), { t: "ask", card: step.card, item: it.id, retry: true, ...(step.inst ? { inst: step.inst } : {}) });
   if (q.intro.has(it.id)) {
     if (res === "right") q.rights[it.id] = (q.rights[it.id] || 0) + 1;
-    const queued = q.steps.some((s, i) => i > q.n && s.t === "ask" && stepItem(s) === it);
+    const queued = q.steps.some((s, i) => i > q.n && s.t === "ask" && stepItem(s).id === it.id);
     if ((q.rights[it.id] || 0) < 2 && !queued) ins(q.n + Core.int(q.r, 4, 7), { t: "ask", card: Core.cardId(it.id, skill === "s" ? "r" : "s"), item: it.id, intro: true });
   }
 }
 function undo() {
   const q = S.quiz, s = q.steps[q.n], r = s.res; if (!r) return;
   if (r.before) { S.cards[r.before.id] = r.before; save("cards/" + r.before.id, r.before); }
-  else if (s.check || s.place) for (const sk of Core.SKILLS[stepItem(s).kind]) { const id = Core.cardId(stepItem(s).id, sk); if (S.cards[id]) { delete S.cards[id]; S.db.doc("cards/" + id).delete().catch(() => { }); } }
+  else if (s.check || s.place) for (const sk of Core.skillsOf(stepItem(s))) { const id = Core.cardId(stepItem(s).id, sk); if (S.cards[id]) { delete S.cards[id]; S.db.doc("cards/" + id).delete().catch(() => { }); } }
   q.doc.answers.splice(r.ansIndex, 1); save("sessions/" + q.id, q.doc);
   for (const st of r.inserted) { const i = q.steps.indexOf(st); if (i > q.n) q.steps.splice(i, 1); }
   if (r.res === "right" && q.intro.has(stepItem(s).id)) q.rights[stepItem(s).id]--;
@@ -412,6 +419,7 @@ const label = (it, skill, fmt) => {
   if (skill === "h") return "What did you hear?";
   if (isKanji(it)) return fmt === "free" ? "Type the reading" : "How do you read this?";
   if (k) return skill === "r" ? (fmt === "free" ? "Type the sound in letters" : "What sound is this?") : `Which ${nm} is this sound?`;
+  if (it.gen && skill === "r") return "What number is this?";
   if (skill === "r") return "What does this mean?";
   return fmt === "choose" ? "How do you say this?" : fmt === "cued" ? (it.kind === "phrase" ? "Fill the gap" : "Finish the word") : "Say it in Japanese";
 };
@@ -508,7 +516,7 @@ function quizView() {
     const val = done ? (s.res.typed || "") : (s.draft || "");
     const under = done ? `<p class="hint"></p>${s.res.typed ? `<button class="linkish" data-a="report" ${s.res.reported ? "disabled" : ""}>${s.res.reported ? "Reported" : "Report grading"}</button>` : ""}`
       : `<p class="hint" role="status">${s.hint ? esc(s.hint) : ""}</p><button class="linkish" data-a="showme">Show me</button>`;
-    body = `<div class="under">${under}</div><form class="field" data-f="check" novalidate><input id="ans" ${romaji ? 'lang="en" placeholder="Type the sound in letters"' : 'lang="ja" placeholder="Type in Japanese"'} value="${esc(val)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="${done ? "next" : "done"}" aria-label="Your answer"><button class="btn" type="submit" ${done || val.trim() ? "" : "disabled"}>${done ? "Continue" : "Check"}</button></form>`;
+    body = `<div class="under">${under}</div><form class="field" data-f="check" novalidate><input id="ans" ${romaji ? 'lang="en" placeholder="Type the sound in letters"' : it.gen && skill === "r" ? 'lang="ja" placeholder="Type the number in digits"' : 'lang="ja" placeholder="Type in Japanese"'} value="${esc(val)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="${done ? "next" : "done"}" aria-label="Your answer"><button class="btn" type="submit" ${done || val.trim() ? "" : "disabled"}>${done ? "Continue" : "Check"}</button></form>`;
     typing = true;
   }
   return top + `<div class="qmid ${it.kind} ${typing ? "typing" : ""} ${typing && done ? "done" : ""}"><div class="stage">${stage}</div>${body}</div>${slot ? `<div class="slot">${slot}</div>` : ""}`;
@@ -645,7 +653,8 @@ const A = {
   finish() { finishRun(); S.quiz = null; back("learn"); },
   syncSetup() { S.syncForm = {}; paintSync(); $("#tok").focus(); }, syncCancel() { S.syncForm = null; paintSync(); const b = $("[data-a=syncSetup]"); if (b) b.focus(); },
   syncNow() { SY.push(); }, syncOff() { SY.disconnect(); }, useRemote() { chooseSync(true); }, keepLocal() { chooseSync(false); },
-  hear(v, b) { speak(sayText(S.items[v]), b && b.classList.contains("hear") ? b : null); }
+  hear(v, b) { const s = S.quiz && !S.quiz.done && S.quiz.steps[S.quiz.n], it = s && s.inst && s.inst.id === v ? s.inst : S.items[v];
+    speak(sayText(it), b && b.classList.contains("hear") ? b : null); }
 };
 $("#root").addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (!b || b.disabled || (b.classList.contains("veil") && e.target !== b)) return; A[b.dataset.a](b.dataset.v, b); });
 $("#root").addEventListener("submit", e => { e.preventDefault(); if (e.target.dataset.f === "token") return connectSync(); if (e.target.dataset.f !== "check") return;
