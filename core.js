@@ -43,10 +43,12 @@
   /* ---------- cards and the ladder (§2, §3) ---------- */
   C.SKILLS = { hira: ["s", "r"], kata: ["s", "r"], kanji: ["r"], word: ["s", "r", "h"], phrase: ["s", "r", "h"] };
   C.SKILL_NAME = { r: "Read", s: "Say", h: "Hear" };
-  /* An item's skills: by kind, except generated number items (§2 Number patterns), which have Say and Read only. */
-  C.skillsOf = item => item.gen ? ["s", "r"] : C.SKILLS[item.kind];
+  /* An item's skills: by kind, except numbers (§2 Numbers). Japan writes numbers in digits, so numbers are practised for saying
+     and hearing only: number patterns have Say, number words Say and Hear, and numeral kanji are not taught. */
+  C.skillsOf = item => item.gen ? ["s"] : item.numeral ? [] : item.pos === "number" ? ["s", "h"] : C.SKILLS[item.kind];
+  C.inUse = (card, items) => !!items[card.item] && C.skillsOf(items[card.item]).includes(card.skill);
   C.ladder = (item, skill) => {
-    if (item.gen) return skill === "r" ? ["free"] : ["cued", "free"];
+    if (item.gen) return ["cued", "free"];
     if (skill === "h") return ["choose"];
     if (C.isKanaKind(item.kind) || item.kind === "kanji") return skill === "r" ? ["choose", "free"] : ["choose"];
     if (skill === "r") return ["choose"];
@@ -75,7 +77,7 @@
     }
     return out.join("").replace(/ou/g, "ō").replace(/oo/g, "ō").replace(/uu/g, "ū");
   };
-  /* ---------- numbers (§2 Number patterns): readings, kanji and generated questions ---------- */
+  /* ---------- numbers (§2 Numbers): readings, kanji and generated questions ---------- */
   const U = ["", "いち", "に", "さん", "よん", "ご", "ろく", "なな", "はち", "きゅう"], UK = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
   const HUN = ["", "ひゃく", "にひゃく", "さんびゃく", "よんひゃく", "ごひゃく", "ろっぴゃく", "ななひゃく", "はっぴゃく", "きゅうひゃく"];
   const THO = ["", "せん", "にせん", "さんぜん", "よんせん", "ごせん", "ろくせん", "ななせん", "はっせん", "きゅうせん"];
@@ -94,26 +96,35 @@
   // a price-like amount: 2 to 5 digits, usually two significant digits then zeros, sometimes ending in 80 or 98
   const price = r => { const d = C.int(r, 2, 5), n = (C.int(r, 1, 9) * 10 + C.int(r, 0, 9)) * Math.pow(10, d - 2);
     return d >= 3 && r() < 0.25 ? Math.floor(n / 100) * 100 + [80, 98][C.int(r, 0, 1)] : n; };
-  /* One instance of a generated item: a copy with this question's number in jp, forms, readings, romaji and en.
-     ans is the digits a Read answer must give. */
+  /* One instance of a generated item: a copy with this question's number. jp is written the way Japan writes it, in digits
+     (3,500円, 4時45分); forms also accept the digits without commas and the kanji numerals. */
   C.instance = (item, seed) => {
-    const r = C.rng(seed), g = item.gen; let jp, kana, en, alt = [];
-    if (g === "yen") { const n = price(r); jp = C.numKanji(n) + "円"; kana = yenKana(n); en = "¥" + comma(n); }
-    else if (g === "number") { const n = [C.int(r, 11, 99), C.int(r, 100, 999), C.int(r, 1000, 9999), C.int(r, 10000, 99999)][C.int(r, 0, 3)]; jp = C.numKanji(n); kana = C.numKana(n); en = comma(n); }
-    else if (g === "time") { const h = C.int(r, 1, 12), m = [0, 30, C.int(r, 1, 59)][C.int(r, 0, 2)];
-      jp = C.numKanji(h) + "時" + (m === 30 ? "半" : m ? C.numKanji(m) + "分" : ""); kana = C.hourKana(h) + (m === 30 ? "はん" : m ? C.minKana(m) : "");
-      if (m === 30) alt.push([C.numKanji(h) + "時三十分", C.hourKana(h) + "さんじゅっぷん"]); en = h + ":" + String(m).padStart(2, "0"); }
-    else if (g === "minutes") { const n = C.int(r, 1, 59); jp = C.numKanji(n) + "分"; kana = C.minKana(n); en = n + (n === 1 ? " minute" : " minutes");
-      if (/じゅっぷん/.test(kana)) alt.push([jp, kana.replace("じゅっぷん", "じっぷん")]); }
-    else if (g === "people") { const n = C.int(r, 1, 10); jp = C.numKanji(n) + "人"; kana = NIN[n] || C.numKana(n) + "にん"; en = n === 1 ? "1 person" : n + " people";
-      if (n === 7) alt.push([jp, "しちにん"]); }
-    else if (g === "things") { const n = C.int(r, 1, 10); jp = n === 10 ? "十" : C.numKanji(n) + "つ"; kana = TSU[n]; en = n + (n === 1 ? " thing" : " things") + " (counting objects)"; }
-    else if (g === "platform") { const n = C.int(r, 1, 20); jp = C.numKanji(n) + "番線"; kana = C.numKana(n) + "ばんせん"; en = "Platform " + n; }
-    else if (g === "tickets") { const n = C.int(r, 1, 10); jp = C.numKanji(n) + "枚"; kana = C.numKana(n) + "まい"; en = n + (n === 1 ? " ticket" : " tickets") + " (flat things)"; }
+    const r = C.rng(seed), g = item.gen; let n, unit = "", kana, en, extra = [];
+    const W = (x, u) => [comma(x) + u, x + u, C.numKanji(x) + u];
+    if (g === "yen") { n = price(r); unit = "円"; kana = yenKana(n); en = "¥" + comma(n); }
+    else if (g === "number") { n = [C.int(r, 11, 99), C.int(r, 100, 999), C.int(r, 1000, 9999), C.int(r, 10000, 99999)][C.int(r, 0, 3)]; kana = C.numKana(n); en = comma(n); }
+    else if (g === "minutes") { n = C.int(r, 1, 59); unit = "分"; kana = C.minKana(n); en = n + (n === 1 ? " minute" : " minutes");
+      if (/じゅっぷん/.test(kana)) extra.push(kana.replace("じゅっぷん", "じっぷん")); }
+    else if (g === "people") { n = C.int(r, 1, 10); unit = "人"; kana = NIN[n] || C.numKana(n) + "にん"; en = n === 1 ? "1 person" : n + " people"; }
+    else if (g === "things") { n = C.int(r, 1, 9); unit = "つ"; kana = TSU[n]; en = n + (n === 1 ? " thing" : " things") + " (counting objects)"; }
+    else if (g === "platform") { n = C.int(r, 1, 20); unit = "番線"; kana = C.numKana(n) + "ばんせん"; en = "Platform " + n; }
+    else if (g === "tickets") { n = C.int(r, 1, 10); unit = "枚"; kana = C.numKana(n) + "まい"; en = n + (n === 1 ? " ticket" : " tickets") + " (flat things)"; }
+    else if (g === "time") {
+      const h = C.int(r, 1, 12), m = [0, 30, C.int(r, 1, 59)][C.int(r, 0, 2)];
+      const forms = m === 30 ? [h + "時半", C.numKanji(h) + "時半", h + "時30分", C.numKanji(h) + "時三十分"] : m ? [h + "時" + m + "分", C.numKanji(h) + "時" + C.numKanji(m) + "分"] : [h + "時", C.numKanji(h) + "時"];
+      kana = C.hourKana(h) + (m === 30 ? "はん" : m ? C.minKana(m) : "");
+      const readings = [kana, ...(m === 30 ? [C.hourKana(h) + "さんじゅっぷん"] : [])];
+      return finish(item, forms, readings, h + ":" + String(m).padStart(2, "0"));
+    }
     else throw new Error("unknown generator " + g);
-    if (/なな/.test(kana) && g !== "things") alt.push([jp, kana.replace(/なな/g, "しち")]);
-    return { ...item, jp, forms: [jp, ...alt.map(a => a[0]).filter(f => f !== jp)], readings: [kana, ...alt.map(a => a[1])], romaji: [C.romaji(kana)],
-      en, meanings: [en.toLowerCase()], ans: en.replace(/\D/g, ""), inst: true };
+    return finish(item, [...new Set(W(n, unit))], [kana, ...extra], en);
+  };
+  // shared tail: しち is accepted for a 7 in the ones place (しちにん, じゅうしち), never in 700 or 7,000 (ななひゃく, ななせん) or ななつ
+  const SEVEN = /なな(?!じゅう|ひゃく|せん|まん|つ)/g;
+  const finish = (item, forms, readings, en) => {
+    const more = readings.filter(k => k.match(SEVEN)).map(k => k.replace(SEVEN, "しち"));
+    const all = [...readings, ...more];
+    return { ...item, jp: forms[0], forms, readings: all, romaji: [C.romaji(all[0])], en, meanings: [en.toLowerCase()], inst: true };
   };
   C.cardId = (itemId, skill) => itemId + "." + skill;
   C.newCard = (item, skill, today) => ({ id: C.cardId(item.id, skill), item: item.id, kind: item.kind, skill, state: "learning",
@@ -173,7 +184,7 @@
 
   /* ---------- distractors (§5) ---------- */
   C.optionText = (item, skill) => C.isKanaKind(item.kind) ? (skill === "r" ? item.romaji[0] : item.jp) : item.kind === "kanji" ? item.readings[0]
-    : skill === "s" ? C.stripEnd(item.forms[0]) : C.stripEnd(item.en);
+    : skill === "s" ? (item.pos === "number" ? item.readings[0] : C.stripEnd(item.forms[0])) : C.stripEnd(item.en);
   C.signature = (item, skill) => {
     if (C.isKanaKind(item.kind)) return [item.kind, item.mark, item.size].join("|");
     if (item.kind === "kanji") return item.kind;
@@ -272,12 +283,6 @@
   /* Grade a typed answer. Returns { outcome, err, other, norm, expect }.
      outcome: exact | variant | near | wrong | unlisted | keyboard | empty */
   C.grade = (item, card, q, raw, ctx) => {
-    // a generated number's Read: type the number in digits
-    if (item.gen && card.skill === "r") {
-      const t = C.norm(raw); if (!t) return { outcome: "empty" };
-      const a = t.replace(/[^0-9]/g, "");
-      return { outcome: a && a === item.ans ? "exact" : "wrong", norm: a || t, err: [] };
-    }
     if (q.format === "free" && C.isKanaKind(item.kind)) {
       const a = C.normRomaji(raw);
       if (!a) return { outcome: "empty" };
@@ -288,8 +293,10 @@
     let a = C.norm(raw);
     if (!a) return { outcome: "empty" };
     if (C.hasLatin(a)) return { outcome: "keyboard", norm: a };
-    if (/[0-9]/.test(a)) return { outcome: "digits", norm: a };
     const t = C.targets(item, q), forms = t.forms.map(C.norm), reads = t.readings.map(C.norm);
+    // a number's written form (3,500円) is accepted, since the keyboard converts the reading to it
+    if (forms.includes(a)) return { outcome: a === forms[0] ? "exact" : "variant", norm: a, err: [] };
+    if (/[0-9]/.test(a)) return { outcome: "digits", norm: a };
     if (q.cue && !reads.includes(a) && reads.includes(q.cue + a)) a = q.cue + a;
     if (forms.includes(a)) return { outcome: a === forms[0] ? "exact" : "variant", norm: a, err: [] };
     if (reads.includes(a)) return { outcome: a === reads[0] ? "exact" : "variant", norm: a, err: [] };
@@ -359,7 +366,7 @@
   /* ctx: { list, items, cards, today, now, seed, cfg, audio, placements, R(card) } */
   C.plan = ctx => {
     const r = C.rng(ctx.seed), cfg = { ...C.DEFAULTS, ...(ctx.cfg || {}) }, today = ctx.today;
-    const cards = Object.values(ctx.cards).filter(c => ctx.items[c.item]);
+    const cards = Object.values(ctx.cards).filter(c => C.inUse(c, ctx.items));
     const byItem = {}; for (const c of cards) (byItem[c.item] = byItem[c.item] || []).push(c);
     const qctx = { list: ctx.list, taught: new Set(Object.keys(byItem)) };
     const okSkill = c => (c.skill !== "h" || ctx.audio) && C.askable(c, ctx.items[c.item], qctx);
@@ -385,7 +392,7 @@
     const fresh = [];
     const chosenText = () => fresh.filter(i => i.kind !== "kanji").map(i => i.forms[0]).join("");
     const taughtText = Object.keys(byItem).filter(id => ctx.items[id] && ctx.items[id].kind !== "kanji" && !C.isKanaKind(ctx.items[id].kind)).map(id => ctx.items[id].forms[0]).join("");
-    const take = it => { if (budget <= 0 || place.includes(it.id) || byItem[it.id] || fresh.includes(it)) return false;
+    const take = it => { if (budget <= 0 || !C.skillsOf(it).length || place.includes(it.id) || byItem[it.id] || fresh.includes(it)) return false;
       // a phrase's blanked parts that are words in the set are taught first (§7 Introduction order)
       if (it.kind === "phrase" && it.chunkItem) {
         const pre = [...new Set(it.blanks.map(i => ctx.items[it.chunkItem[i]]).filter(w => w && !byItem[w.id] && !fresh.includes(w)))];
@@ -437,7 +444,7 @@
   C.check = (list, cards, kind, seed = 1) => C.unpattern(list.filter(i => i.kind === kind && !cards[C.cardId(i.id, "r")] && !cards[C.cardId(i.id, "s")]),
     C.rng(seed), [i => i.row, i => i.col]).map(i => ({ t: "ask", card: C.cardId(i.id, "r"), item: i.id, place: true, check: true }));
   /* Recall drill (§7): typed recall at the top rung for learned cards, weakest first, mixed so no pattern shows. */
-  C.drillable = (cards, items) => Object.values(cards).filter(c => items[c.item] && c.state !== "suspended" && c.skill !== "h" && C.ladder(items[c.item], c.skill).includes("free"));
+  C.drillable = (cards, items) => Object.values(cards).filter(c => C.inUse(c, items) && c.state !== "suspended" && c.skill !== "h" && C.ladder(items[c.item], c.skill).includes("free"));
   C.drill = (cards, items, seed, n, today) => {
     // weakest first, but cards already answered today go last and ties are broken by the seed, so the same few cards don't come up every time
     const weak = c => c.state === "review" && c.fsrs ? c.fsrs.stability : 0, done = c => today && c.last === today ? 1 : 0, h = c => C.hash(seed + ":" + c.id);

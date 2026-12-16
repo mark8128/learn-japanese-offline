@@ -107,12 +107,16 @@ const hearBtn = it => it.gen && !it.inst ? "" : audioOk() ? `<button class="hear
 const quietBtn = () => `<button class="quiet" data-a="quiet" aria-pressed="${S.quiet}" aria-label="Quiet mode, ${S.quiet ? "on" : "off"}">${S.quiet ? I.mute : I.snd}<span>${S.quiet ? "Quiet" : "Sound"}</span></button>`;
 
 /* ---------- pieces ---------- */
+// numbers are shown as Japan writes them, in digits (learning.md §2 Numbers)
+const display = it => it.pos === "number" ? it.en : it.jp;
+// under a number's digits, its meaning in words ("three hundred") instead of repeating the digits
+const meaning = it => it.pos === "number" ? it.meanings[0].charAt(0).toUpperCase() + it.meanings[0].slice(1) : it.en;
 const face = (jp, cls = "") => { const n = [...jp].length; return `<div lang="ja" class="big ${n === 1 ? "l" : n < 5 ? "m" : ""} ${cls}">${esc(jp)}</div>`; };
 const bar = lv => `<span class="bar" aria-hidden="true"><i style="width:${lv * 100 / 3}%"></i></span>`;
 const nav = cur => `<nav aria-label="Main">${[["learn", "Learn", I.learn], ["lookup", "Look up", I.find]].map(([v, n, i]) => `<button data-a="nav" data-v="${v}" ${cur === v ? 'aria-current="page"' : ""}>${i}${n}</button>`).join("")}</nav>`;
 const reading = it => isKanji(it) ? it.readings.join("・") : !Core.isKanaKind(it.kind) && it.readings[0] !== Core.stripEnd(it.forms[0]) ? it.readings[0] : "";
-const subline = it => Core.isKanaKind(it.kind) ? it.romaji[0] + ", " + KIND[it.kind][0].toLowerCase() : isKanji(it) ? it.readings.join("・") + " · " + it.en : it.en;
-const row = it => `<button class="row ${it.kind}" data-a="item" data-v="${esc(it.id)}"><span><b lang="ja">${esc(it.jp)}</b><span class="mute sm">${esc(subline(it))}</span></span><span role="img" aria-label="${Core.LEVELS[levelOf(it.id)]}">${bar(levelOf(it.id))}</span></button>`;
+const subline = it => Core.isKanaKind(it.kind) ? it.romaji[0] + ", " + KIND[it.kind][0].toLowerCase() : isKanji(it) ? it.readings.join("・") + " · " + it.en : it.pos === "number" ? it.readings[0] : it.en;
+const row = it => `<button class="row ${it.kind}" data-a="item" data-v="${esc(it.id)}"><span><b lang="ja">${esc(display(it))}</b><span class="mute sm">${esc(subline(it))}</span></span><span role="img" aria-label="${Core.LEVELS[levelOf(it.id)]}">${bar(levelOf(it.id))}</span></button>`;
 
 /* ---------- Learn ---------- */
 const MODES = { mixed: "Mixed", review: "Review", new: "New", recall: "Recall" };
@@ -274,7 +278,7 @@ function itemSheet(it) {
   const placed = S.placements.has(it.id), allReview = cs.length && cs.every(c => c.state === "review");
   const skills = Core.skillsOf(it).filter(s => s !== "h" || S.voice).map(s => `<span>${Core.SKILL_NAME[s]}: <b>${esc(describeCard(S.cards[Core.cardId(it.id, s)]))}</b></span>`).join("");
   return `<div class="shead">${l ? `<button class="ib" data-a="step" data-v="-1" aria-label="Previous" ${n ? "" : "disabled"}>${I.prev}</button><button class="ib" data-a="step" data-v="1" aria-label="Next" ${n < l.length - 1 ? "" : "disabled"}>${I.next}</button>` : '<span class="ib"></span>'}<h2 class="hue" style="flex:1;text-align:center;${l ? "padding-right:44px" : ""}">${esc(KIND[it.kind][0].replace(/s$/, ""))}</h2><button class="ib" data-a="close" aria-label="Close">${I.x}</button></div>
-  <div class="face">${face(it.jp)}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(it.en)}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>
+  <div class="face">${face(display(it))}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(meaning(it))}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>
   ${isKanji(it) ? examples(it) : ""}
   ${it.gen ? (() => { const ex = [1, 2, 3].map(k => Core.instance(it, Core.hash(it.id + k))); return `<div class="sect"><h3>How it works</h3><p class="sm" lang="ja">${esc(it.hint)}</p><dl class="parts" style="margin-top:8px">${ex.map(e => `<div><dt lang="ja">${esc(e.jp)}<small>${esc(e.readings[0])}</small></dt><dd>${esc(e.en)}</dd></div>`).join("")}</dl><p class="sm mute" style="margin-top:8px">Each question uses a new number.</p></div>`; })() : ""}
   ${it.kind === "phrase" && it.chunkEn ? `<div class="sect"><h3>Word by word</h3>${parts(it)}${it.hint ? `<p class="sm mute" style="margin-top:8px" lang="ja">${esc(it.hint)}</p>` : ""}</div>` : ""}
@@ -335,7 +339,7 @@ function openQuiz() { advanceSkips(); if (location.hash === "#quiz") route(); el
 const stepItem = s => {
   if (s.inst) return s.inst;
   const it = S.items[s.item || (S.cards[s.card] && S.cards[s.card].item) || (s.card ? s.card.slice(0, s.card.lastIndexOf(".")) : "")];
-  // a generated number item gets this step's own number, fixed by the session seed and the step's place (learning.md §2, Number patterns)
+  // a generated number item gets this step's own number, fixed by the session seed and the step's place (learning.md §2, Numbers)
   if (it && it.gen && S.quiz) s.inst = Core.instance(it, Core.hash(S.quiz.id + ":" + S.quiz.steps.indexOf(s) + ":" + (s.card || s.item)));
   return s.inst || it;
 };
@@ -419,7 +423,6 @@ const label = (it, skill, fmt) => {
   if (skill === "h") return "What did you hear?";
   if (isKanji(it)) return fmt === "free" ? "Type the reading" : "How do you read this?";
   if (k) return skill === "r" ? (fmt === "free" ? "Type the sound in letters" : "What sound is this?") : `Which ${nm} is this sound?`;
-  if (it.gen && skill === "r") return "What number is this?";
   if (skill === "r") return "What does this mean?";
   return fmt === "choose" ? "How do you say this?" : fmt === "cued" ? (it.kind === "phrase" ? "Fill the gap" : "Finish the word") : "Say it in Japanese";
 };
@@ -444,6 +447,7 @@ const optLabel = (o, skill) => {
 function answerLine(it) {
   if (isKanji(it)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is read <span lang="ja">${esc(it.readings.join("・"))}</span></p><p>${esc(it.en)}</p>`;
   if (Core.isKanaKind(it.kind)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is “${esc(it.romaji[0])}”</p>`;
+  if (it.pos === "number") return `<p style="font-size:20px;font-weight:600" lang="ja">${esc(it.readings[0])}</p><p>${esc(it.romaji[0])} · ${esc(it.en)}</p>`;
   return `<p style="font-size:20px;font-weight:600" lang="ja">${esc(it.forms[0])}</p>${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<p>${esc(it.romaji[0])} · ${esc(it.en)}</p>`;
 }
 function whatItIs(o) { if (isKanji(o)) return `<span lang="ja">${esc(o.readings[0])}</span> is the reading of <span lang="ja">${esc(o.jp)}</span> (${esc(o.en)}).`; return Core.isKanaKind(o.kind) ? `<span lang="ja">${esc(o.jp)}</span> is “${esc(o.romaji[0])}”.` : `<span lang="ja">${esc(Core.stripEnd(o.forms[0]))}</span> means “${esc(Core.stripEnd(o.en))}”.`; }
@@ -471,8 +475,8 @@ function quizView() {
   const s = q.steps[q.n], it = stepItem(s);
   if (s.t === "teach") {
     const k = Core.isKanaKind(it.kind), mate = it.alike && S.list.find(o => o.alike === it.alike && o.id !== it.id && cardsOf(o.id).length);
-    return top + `<div class="qmid ${it.kind}"><div class="stage"><h1 tabindex="-1">New ${SINGULAR[it.kind]}</h1>${face(it.jp)}
-      ${k ? `<p style="font-size:26px;font-weight:600">${esc(it.romaji[0])}</p>` : `${reading(it) ? `<p class="rd" lang="ja">${esc(reading(it))}</p>` : ""}<p style="font-size:22px;font-weight:600">${esc(it.en)}</p>${isKanji(it) ? (() => { const ex = S.list.filter(o => (o.kind === "word" || o.kind === "phrase") && cardsOf(o.id).length && o.forms[0].includes(it.jp)).slice(0, 3); return ex.length ? `<p class="sm mute" lang="ja">${ex.map(o => esc(o.jp) + " (" + esc(o.readings[0]) + ")").join(" · ")}</p>` : ""; })() : `<p class="mute">${esc(it.romaji[0])}</p>`}`}
+    return top + `<div class="qmid ${it.kind}"><div class="stage"><h1 tabindex="-1">New ${SINGULAR[it.kind]}</h1>${face(display(it))}
+      ${k ? `<p style="font-size:26px;font-weight:600">${esc(it.romaji[0])}</p>` : `${reading(it) ? `<p class="rd" lang="ja">${esc(reading(it))}</p>` : ""}<p style="font-size:22px;font-weight:600">${esc(meaning(it))}</p>${isKanji(it) ? (() => { const ex = S.list.filter(o => (o.kind === "word" || o.kind === "phrase") && cardsOf(o.id).length && o.forms[0].includes(it.jp)).slice(0, 3); return ex.length ? `<p class="sm mute" lang="ja">${ex.map(o => esc(o.jp) + " (" + esc(o.readings[0]) + ")").join(" · ")}</p>` : ""; })() : `<p class="mute">${esc(it.romaji[0])}</p>`}`}
       ${parts(it)}
       ${it.hint ? `<p class="tip sm">${esc(it.hint)}</p>` : ""}${mate ? `<p class="tip sm mute" lang="ja">Not ${esc(mate.jp)}: ${esc(it.alikeNote || "")}</p>` : ""}
       ${hearBtn(it)}<p class="sm mute">${audioOk() ? "Say it aloud." : "Read it to yourself."}</p></div></div><div class="slot"><button class="btn" data-a="taught">Got it</button></div>`;
@@ -516,7 +520,7 @@ function quizView() {
     const val = done ? (s.res.typed || "") : (s.draft || "");
     const under = done ? `<p class="hint"></p>${s.res.typed ? `<button class="linkish" data-a="report" ${s.res.reported ? "disabled" : ""}>${s.res.reported ? "Reported" : "Report grading"}</button>` : ""}`
       : `<p class="hint" role="status">${s.hint ? esc(s.hint) : ""}</p><button class="linkish" data-a="showme">Show me</button>`;
-    body = `<div class="under">${under}</div><form class="field" data-f="check" novalidate><input id="ans" ${romaji ? 'lang="en" placeholder="Type the sound in letters"' : it.gen && skill === "r" ? 'lang="ja" placeholder="Type the number in digits"' : 'lang="ja" placeholder="Type in Japanese"'} value="${esc(val)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="${done ? "next" : "done"}" aria-label="Your answer"><button class="btn" type="submit" ${done || val.trim() ? "" : "disabled"}>${done ? "Continue" : "Check"}</button></form>`;
+    body = `<div class="under">${under}</div><form class="field" data-f="check" novalidate><input id="ans" ${romaji ? 'lang="en" placeholder="Type the sound in letters"' : 'lang="ja" placeholder="Type in Japanese"'} value="${esc(val)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="${done ? "next" : "done"}" aria-label="Your answer"><button class="btn" type="submit" ${done || val.trim() ? "" : "disabled"}>${done ? "Continue" : "Check"}</button></form>`;
     typing = true;
   }
   return top + `<div class="qmid ${it.kind} ${typing ? "typing" : ""} ${typing && done ? "done" : ""}"><div class="stage">${stage}</div>${body}</div>${slot ? `<div class="slot">${slot}</div>` : ""}`;
