@@ -135,12 +135,35 @@
 
   /* Level (§2): 0 New, 1 Learning, 2 Familiar, 3 Known */
   C.LEVELS = ["New", "Learning", "Familiar", "Known"];
-  C.level = cards => {
-    const cs = cards.filter(c => c && c.state !== "suspended" && !(c.skill === "h" && !c.seen));
-    if (!cs.length) return 0;
-    if (cs.some(c => c.state !== "review")) return 1;
-    return Math.min(...cs.map(c => c.fsrs.stability)) >= 21 ? 3 : 2;
+  /* Strength (§2 Item level): 0 to 1, how well an item is known now. A card's strength comes from its state (a Learning card by
+     its rung, a Review card by its FSRS stability on a log scale, 21 days = full) and is cut by its recent first attempts
+     (card.recent: 1 right, 0.5 near, 0 wrong, the last 10, unrated ones included), so misses show even before the schedule
+     reacts. An item is as strong as its weakest card. */
+  C.RECENT = 10;
+  C.cardStrength = c => {
+    const base = c.state === "review" && c.fsrs ? 0.3 + 0.7 * Math.min(1, Math.log(1 + c.fsrs.stability) / Math.log(22)) : 0.1 + 0.08 * (c.rung || 0);
+    const r = c.recent || [], acc = r.length ? r.reduce((a, b) => a + b, 0) / r.length : 1;
+    return base * (0.4 + 0.6 * acc);
   };
+  const counted = cards => cards.filter(c => c && c.state !== "suspended" && !(c.skill === "h" && !c.seen));
+  C.strength = cards => { const cs = counted(cards); return cs.length ? Math.min(...cs.map(C.cardStrength)) : 0; };
+  /* Level label from strength: Learning below 0.4, Known from 0.97 (a 21-day stability with no recent misses). */
+  C.level = cards => { if (!counted(cards).length) return 0; const s = C.strength(cards); return s < 0.4 ? 1 : s < 0.97 ? 2 : 3; };
+  /* Rebuild card.recent from session logs (for cards from before it existed). In a session a card's answer counts when it is
+     the first for that card, or follows a right answer; one right after a miss is the retry, which doesn't. */
+  C.recentFrom = sessions => {
+    const out = {};
+    for (const s of [...sessions].sort((a, b) => (a.started || a.id || "") < (b.started || b.id || "") ? -1 : 1)) {
+      const lastRes = {};
+      for (const a of s.answers || []) {
+        const res = C.resultOf(a.outcome === "shown" ? "wrong" : a.outcome);
+        if (!(a.card in lastRes) || lastRes[a.card] === "right") out[a.card] = [...(out[a.card] || []), res === "right" ? 1 : res === "near" ? 0.5 : 0].slice(-C.RECENT);
+        lastRes[a.card] = res;
+      }
+    }
+    return out;
+  };
+  C.noteRecent = (card, res) => { card.recent = [...(card.recent || []), res === "right" ? 1 : res === "near" ? 0.5 : 0].slice(-C.RECENT); return card; };
 
   /* Apply a graded first attempt to a card (§3 Moving, §6). res: right | near | wrong.
      F is the scheduler: { empty(nowIso), next(fsrsCard, nowIso, rating, cardId) }. */
@@ -447,7 +470,7 @@
   C.drillable = (cards, items) => Object.values(cards).filter(c => C.inUse(c, items) && c.state !== "suspended" && c.skill !== "h" && C.ladder(items[c.item], c.skill).includes("free"));
   C.drill = (cards, items, seed, n, today) => {
     // weakest first, but cards already answered today go last and ties are broken by the seed, so the same few cards don't come up every time
-    const weak = c => c.state === "review" && c.fsrs ? c.fsrs.stability : 0, done = c => today && c.last === today ? 1 : 0, h = c => C.hash(seed + ":" + c.id);
+    const weak = C.cardStrength, done = c => today && c.last === today ? 1 : 0, h = c => C.hash(seed + ":" + c.id);
     const pool = C.drillable(cards, items).sort((a, b) => done(a) - done(b) || weak(a) - weak(b) || h(a) - h(b)).slice(0, n * 2);
     const used = new Set();
     return C.unpattern(pool, C.rng(seed), [c => items[c.item].topic]).filter(c => !used.has(c.item) && used.add(c.item)).slice(0, n)

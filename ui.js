@@ -30,6 +30,7 @@ const nowIso = () => new Date().toISOString();
 const audioOk = () => !!S.voice && !S.quiet;
 const cardsOf = id => Core.skillsOf(S.items[id]).map(s => S.cards[Core.cardId(id, s)]).filter(Boolean);
 const levelOf = id => Core.level(cardsOf(id));
+const strengthOf = id => Core.strength(cardsOf(id));
 const taught = () => new Set(Object.values(S.cards).map(c => c.item));
 const ofKind = k => S.list.filter(i => i.kind === k).sort((a, b) => a.order - b.order);
 
@@ -79,6 +80,12 @@ async function boot() {
     S.list.sort((a, b) => a.id < b.id ? -1 : 1);
     S.cards = {}; for (const snap of cardSnaps) for (const d of snap.docs) S.cards[d.id] = JSON.parse(JSON.stringify(d.data()));
     S.placements = new Set(places.docs.map(d => d.id));
+    // cards from before strength counted recent attempts: rebuild them once from this phone's session logs
+    const old = Object.values(S.cards).filter(c => !c.recent);
+    if (old.length) {
+      const all = await S.db.collection("sessions").limit(5000).get(), rec = Core.recentFrom(all.docs.map(d => d.data()));
+      for (const c of old) { c.recent = rec[c.id] || []; save("cards/" + c.id, c); }
+    }
     S.sessionsToday = sess.size;
     S.F = window.makeScheduler(window.FSRS, Core, S.cfg);
     S.contentHash = Core.hash(JSON.stringify(S.list.map(i => [i.id, i.order, i.forms, i.readings, i.en]))).toString(16);
@@ -112,11 +119,12 @@ const display = it => it.pos === "number" ? it.en : it.jp;
 // under a number's digits, its meaning in words ("three hundred") instead of repeating the digits
 const meaning = it => it.pos === "number" ? it.meanings[0].charAt(0).toUpperCase() + it.meanings[0].slice(1) : it.en;
 const face = (jp, cls = "") => { const n = [...jp].length; return `<div lang="ja" class="big ${n === 1 ? "l" : n < 5 ? "m" : ""} ${cls}">${esc(jp)}</div>`; };
-const bar = lv => `<span class="bar" aria-hidden="true"><i style="width:${lv * 100 / 3}%"></i></span>`;
+// the level bar fills with strength (learning.md §2 Item level), so items at the same level still rank by how well they're known
+const bar = f => `<span class="bar" aria-hidden="true"><i style="width:${Math.round(f * 100)}%"></i></span>`;
 const nav = cur => `<nav aria-label="Main">${[["learn", "Learn", I.learn], ["lookup", "Look up", I.find]].map(([v, n, i]) => `<button data-a="nav" data-v="${v}" ${cur === v ? 'aria-current="page"' : ""}>${i}${n}</button>`).join("")}</nav>`;
 const reading = it => isKanji(it) ? it.readings.join("・") : !Core.isKanaKind(it.kind) && it.readings[0] !== Core.stripEnd(it.forms[0]) ? it.readings[0] : "";
 const subline = it => Core.isKanaKind(it.kind) ? it.romaji[0] + ", " + KIND[it.kind][0].toLowerCase() : isKanji(it) ? it.readings.join("・") + " · " + it.en : it.pos === "number" ? it.readings[0] : it.en;
-const row = it => `<button class="row ${it.kind}" data-a="item" data-v="${esc(it.id)}"><span><b lang="ja">${esc(display(it))}</b><span class="mute sm">${esc(subline(it))}</span></span><span role="img" aria-label="${Core.LEVELS[levelOf(it.id)]}">${bar(levelOf(it.id))}</span></button>`;
+const row = it => `<button class="row ${it.kind}" data-a="item" data-v="${esc(it.id)}"><span><b lang="ja">${esc(display(it))}</b><span class="mute sm">${esc(subline(it))}</span></span><span role="img" aria-label="${Core.LEVELS[levelOf(it.id)]}">${bar(strengthOf(it.id))}</span></button>`;
 
 /* ---------- Learn ---------- */
 const MODES = { mixed: "Mixed", review: "Review", new: "New", recall: "Recall" };
@@ -230,11 +238,11 @@ async function chooseSync(remote) {
 /* ---------- Look up ---------- */
 function chart(k) {
   const its = ofKind(k), secs = ["basic", "marks", "combined"];
-  return `<div class="${k}"><div class="key" aria-hidden="true">${Core.LEVELS.map((n, s) => `<span>${n}${bar(s)}</span>`).join("")}</div>${secs.map((sec, si) => {
+  return `<div class="${k}"><div class="key" aria-hidden="true">${Core.LEVELS.map((n, s) => `<span>${n}${bar([0, 0.25, 0.65, 1][s])}</span>`).join("")}</div>${secs.map((sec, si) => {
     const part = its.filter(i => i.topic === sec); if (!part.length) return "";
     const cols = sec === "combined" ? ["ya", "yu", "yo"] : ["a", "i", "u", "e", "o"];
     const rows = []; for (const it of part) { let r = rows[rows.length - 1]; if (!r || r.lab !== it.row || r.cells[it.col]) rows.push(r = { lab: it.row, cells: [] }); r.cells[it.col] = it; }
-    return `${si ? `<h2 class="part">${TOPIC[sec]}</h2>` : ""}<div class="chart ${cols.length === 3 ? "c3" : ""}"><b></b>${cols.map(c => `<b>${c}</b>`).join("")}${rows.map(r => `<em>${esc(r.lab)}</em>${cols.map((_, c) => { const x = r.cells[c]; const lv = x && levelOf(x.id); return x ? `<button class="cell" data-a="item" data-v="${esc(x.id)}" aria-label="${esc(x.jp)}, ${esc(x.romaji[0])}, ${Core.LEVELS[lv]}"><span lang="ja">${esc(x.jp)}</span><small>${esc(x.romaji[0])}</small>${bar(lv)}</button>` : "<span></span>"; }).join("")}`).join("")}</div>`;
+    return `${si ? `<h2 class="part">${TOPIC[sec]}</h2>` : ""}<div class="chart ${cols.length === 3 ? "c3" : ""}"><b></b>${cols.map(c => `<b>${c}</b>`).join("")}${rows.map(r => `<em>${esc(r.lab)}</em>${cols.map((_, c) => { const x = r.cells[c]; const lv = x && levelOf(x.id); return x ? `<button class="cell" data-a="item" data-v="${esc(x.id)}" aria-label="${esc(x.jp)}, ${esc(x.romaji[0])}, ${Core.LEVELS[lv]}"><span lang="ja">${esc(x.jp)}</span><small>${esc(x.romaji[0])}</small>${bar(strengthOf(x.id))}</button>` : "<span></span>"; }).join("")}`).join("")}</div>`;
   }).join("")}</div>`;
 }
 const plain = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -284,7 +292,7 @@ function itemSheet(it) {
   ${it.kind === "phrase" && it.chunkEn ? `<div class="sect"><h3>Word by word</h3>${parts(it)}${it.hint ? `<p class="sm mute" style="margin-top:8px" lang="ja">${esc(it.hint)}</p>` : ""}</div>` : ""}
   ${mates.length ? `<div class="sect"><h3>Easily confused with</h3><div class="chips">${mates.map(o => chip(o, o.romaji[0])).join("")}</div>${it.alikeNote ? `<p class="sm" style="margin-top:8px" lang="ja">${esc(it.alikeNote)}</p>` : ""}</div>` : ""}
   ${other ? `<div class="sect"><h3>Same sound in ${KIND[other.kind][0].toLowerCase()}</h3><div class="chips">${chip(other, other.romaji[0])}</div></div>` : ""}
-  <div class="sect"><h3>How well you know it</h3><div class="lvl"><b>${Core.LEVELS[lv]}</b>${bar(lv)}</div><div class="skills">${skills}</div>
+  <div class="sect"><h3>How well you know it</h3><div class="lvl"><b>${Core.LEVELS[lv]}</b>${bar(strengthOf(it.id))}</div><div class="skills">${skills}</div>
   ${allReview ? "" : placed ? `<p class="sm mute" style="margin-top:12px">A quick check is queued for your next session.</p><button class="linkish" data-a="unplace">Cancel the check</button>`
     : `<button class="btn alt" style="margin-top:12px" data-a="place">I know this</button><p class="sm mute" style="margin-top:6px">Your next session checks it once instead of teaching it.</p>`}</div>
   ${it.kind === "phrase" ? `<button class="btn" data-a="full">Show full screen</button>` : ""}`;
@@ -292,7 +300,7 @@ function itemSheet(it) {
 
 /* ---------- quiz yourself ---------- */
 function covers(k) {
-  const its = ofKind(k).filter(i => cardsOf(i.id).length), stab = i => Math.min(...cardsOf(i.id).map(c => c.fsrs ? c.fsrs.stability : 0));
+  const its = ofKind(k).filter(i => cardsOf(i.id).length), stab = i => strengthOf(i.id);
   const out = [["Weakest first", [...its].sort((a, b) => stab(a) - stab(b) || a.order - b.order)]];
   for (const tp of [...new Set(ofKind(k).map(i => i.topic))]) out.push([TOPIC[tp] || tp, its.filter(i => i.topic === tp)]);
   return out;
@@ -388,6 +396,8 @@ function record(step, outcome, extra) {
   } else if (step.drill && before && step.q.rung > before.rung) out = { card: JSON.parse(JSON.stringify(before)), rated: false, rating: null, move: null };
   else out = Core.apply(before || Core.newCard(it, skill, t), it, res, t, now, S.F, step.q, extra.norm);
   const card = out.card;
+  // every first attempt at a step counts toward strength, rated or not; a retry after a miss doesn't
+  if (card && !step.retry) Core.noteRecent(card, res);
   if (card) {
     if (extra.other && res !== "right") card.conf = { ...(card.conf || {}), [extra.other]: ((card.conf || {})[extra.other] || 0) + 1 };
     S.cards[card.id] = card; save("cards/" + card.id, card);
