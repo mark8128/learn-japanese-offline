@@ -80,6 +80,9 @@ async function boot() {
     S.list.sort((a, b) => a.id < b.id ? -1 : 1);
     S.cards = {}; for (const snap of cardSnaps) for (const d of snap.docs) S.cards[d.id] = JSON.parse(JSON.stringify(d.data()));
     S.placements = new Set(places.docs.map(d => d.id));
+    // items marked known in the content (Mark said he knows them): enter them into Review once, rated Easy, as a right placement is
+    for (const it of S.list) if (it.known && !cardsOf(it.id).length) for (const sk of Core.skillsOf(it)) {
+      const c = Core.place(it, sk, true, today(), nowIso(), window.makeScheduler(window.FSRS, Core, S.cfg), "Easy"); S.cards[c.id] = c; save("cards/" + c.id, c); }
     // cards from before strength counted recent attempts: rebuild them once from this phone's session logs
     const old = Object.values(S.cards).filter(c => !c.recent);
     if (old.length) {
