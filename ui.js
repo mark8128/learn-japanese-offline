@@ -113,7 +113,7 @@ function speak(text, btn) {
   } catch { }
 }
 const sayText = it => it.kind === "grammar" && it.chunkKana ? it.chunkKana.join("") : it.readings ? it.readings[0] : it.jp;
-const hearBtn = it => it.gen && !it.inst ? "" : audioOk() ? `<button class="hear" data-a="hear" data-v="${esc(it.id)}">${I.snd}<span>Hear it</span></button>` : "";
+const hearBtn = it => (it.gen || it.frame) && !it.inst ? "" : audioOk() ? `<button class="hear" data-a="hear" data-v="${esc(it.id)}">${I.snd}<span>Hear it</span></button>` : "";
 const quietBtn = () => `<button class="quiet" data-a="quiet" aria-pressed="${S.quiet}" aria-label="Quiet mode, ${S.quiet ? "on" : "off"}">${S.quiet ? I.mute : I.snd}<span>${S.quiet ? "Quiet" : "Sound"}</span></button>`;
 
 /* ---------- pieces ---------- */
@@ -292,7 +292,9 @@ function itemSheet(it) {
   ${it.kind === "grammar" ? `<div class="face grammar">${grammarCard(it)}</div>` : `<div class="face">${face(display(it))}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(meaning(it))}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>`}
   ${isKanji(it) ? examples(it) : ""}
   ${it.gen ? (() => { const ex = [1, 2, 3].map(k => Core.instance(it, Core.hash(it.id + k))); return `<div class="sect"><h3>How it works</h3><p class="sm" lang="ja">${esc(it.hint)}</p><dl class="parts" style="margin-top:8px">${ex.map(e => `<div><dt lang="ja">${esc(e.jp)}<small>${esc(e.readings[0])}</small></dt><dd>${esc(e.en)}</dd></div>`).join("")}</dl><p class="sm mute" style="margin-top:8px">Each question uses a new number.</p></div>`; })() : ""}
-  ${it.kind === "phrase" && it.chunkEn ? `<div class="sect"><h3>Word by word</h3>${parts(it)}${it.hint ? `<p class="sm mute" style="margin-top:8px" lang="ja">${esc(it.hint)}</p>` : ""}</div>` : ""}
+  ${it.frame ? (() => { const wf = jp => S.list.find(o => o.kind === "word" && o.jp === jp), ex = [1, 2, 3].map(k => Core.frameInstance(it, Core.hash(it.id + k), frameNouns(it), wf));
+    return `<div class="sect"><h3>How it works</h3><p class="sm" lang="ja">${esc(it.hint)}</p><dl class="parts" style="margin-top:8px">${ex.map(e => `<div><dt lang="ja">${esc(e.jp)}<small>${esc(e.readings[0])}</small></dt><dd>${esc(e.en)}</dd></div>`).join("")}</dl><p class="sm mute" style="margin-top:8px">Each question picks a thing you've learned and a new count; the thing and the count are tracked as their own words.</p></div>`; })() : ""}
+  ${it.kind === "phrase" && it.chunkEn && !it.frame ? `<div class="sect"><h3>Word by word</h3>${parts(it)}${it.hint ? `<p class="sm mute" style="margin-top:8px" lang="ja">${esc(it.hint)}</p>` : ""}</div>` : ""}
   ${mates.length ? `<div class="sect"><h3>Easily confused with</h3><div class="chips">${mates.map(o => chip(o, o.romaji[0])).join("")}</div>${it.alikeNote ? `<p class="sm" style="margin-top:8px" lang="ja">${esc(it.alikeNote)}</p>` : ""}</div>` : ""}
   ${other ? `<div class="sect"><h3>Same sound in ${KIND[other.kind][0].toLowerCase()}</h3><div class="chips">${chip(other, other.romaji[0])}</div></div>` : ""}
   <div class="sect"><h3>How well you know it</h3><div class="lvl"><b>${Core.LEVELS[lv]}</b>${bar(strengthOf(it.id))}</div><div class="skills">${skills}</div>
@@ -347,6 +349,8 @@ function startSession() {
   openQuiz();
 }
 function openQuiz() { advanceSkips(); if (location.hash === "#quiz") route(); else go("quiz"); }
+const frameNouns = f => { const all = (f.nouns || []).map(n => ({ ...S.items[n.id], counters: n.counters })).filter(n => n.id);
+  const taught = all.filter(n => cardsOf(n.id).length); return (taught.length ? taught : all).sort((a, b) => strengthOf(a.id) - strengthOf(b.id)); };
 const knownPhrases = () => S.list.filter(p => p.kind === "phrase" && cardsOf(p.id).length);
 const stepItem = s => {
   if (s.inst) return s.inst;
@@ -354,6 +358,8 @@ const stepItem = s => {
   // a generated number item gets this step's own number, fixed by the session seed and the step's place (learning.md §2, Numbers)
   const seed = () => Core.hash((S.quiz ? S.quiz.id : "") + ":" + (S.quiz ? S.quiz.steps.indexOf(s) : 0) + ":" + (s.card || s.item));
   if (it && it.gen && S.quiz) s.inst = Core.instance(it, seed());
+  // a pattern fills its slots from taught words, weakest first (learning.md §2, Patterns)
+  if (it && it.frame && S.quiz) s.inst = Core.frameInstance(it, seed(), frameNouns(it), jp => S.list.find(o => o.kind === "word" && o.jp === jp));
   // a grammar question uses a sentence Mark has been taught (learning.md §2, Grammar)
   if (it && it.kind === "grammar" && S.quiz) s.inst = Core.grammarInstance(it, seed(), knownPhrases()) || Core.grammarInstance(it, seed(), S.list.filter(p => p.kind === "phrase"));
   return s.inst || it;
@@ -387,6 +393,20 @@ function teachItem(it) {
 }
 function snapshot(c) { return c ? { state: c.state, rung: c.rung, S: c.fsrs ? +c.fsrs.stability.toFixed(3) : null, D: c.fsrs ? +c.fsrs.difficulty.toFixed(3) : null } : null; }
 /* Record an answer: update the card by the ladder and FSRS, log it, requeue misses. */
+/* A pattern's own result (learning.md §2, Patterns) comes from its fixed parts (を, the ending); the noun and the count are
+   credited to their own words by creditParts, so a wrong noun doesn't count against the pattern. */
+function frameRes(it, parts) {
+  const own = parts.filter(p => !(it.slots || []).includes(p.i)), bad = own.filter(p => !p.ok);
+  return !bad.length ? "right" : bad.every(p => p.near) ? "near" : "wrong";
+}
+function creditParts(it, parts, t, now) {
+  for (const p of parts) {
+    const id = it.chunkItem[p.i], w = id && S.items[id], c = w && S.cards[Core.cardId(id, "s")]; if (!c) continue;
+    const r = p.ok ? "right" : p.near ? "near" : "wrong";
+    const nc = c.state === "review" && Core.isDue(c, t) ? Core.apply(c, w, r, t, now, S.F).card : JSON.parse(JSON.stringify(c));
+    Core.noteRecent(nc, r); S.cards[nc.id] = nc; save("cards/" + nc.id, nc);
+  }
+}
 function record(step, outcome, extra) {
   const q = S.quiz, it = stepItem(step), skill = stepSkill(step), t = today(), now = nowIso();
   const res = outcome === "shown" ? "wrong" : Core.resultOf(outcome);
@@ -401,10 +421,12 @@ function record(step, outcome, extra) {
       if (!q.steps.some((s, i) => i > q.n && s.t === "teach" && s.item === it.id) && !before) q.steps.splice(q.n + 1, 0, { t: "teach", item: it.id }); }
     if (S.placements.has(it.id)) { S.placements.delete(it.id); S.db.doc("placements/" + it.id).delete().catch(() => { }); }
   } else if (step.drill && before && step.q.rung > before.rung) out = { card: JSON.parse(JSON.stringify(before)), rated: false, rating: null, move: null };
-  else out = Core.apply(before || Core.newCard(it, skill, t), it, res, t, now, S.F, step.q, extra.norm);
+  else out = Core.apply(before || Core.newCard(it, skill, t), it, it.frame && extra.parts ? frameRes(it, extra.parts) : res, t, now, S.F, step.q, extra.norm);
   const card = out.card;
   // every first attempt at a step counts toward strength, rated or not; a retry after a miss doesn't
-  if (card && !step.retry) Core.noteRecent(card, res);
+  if (card && !step.retry) Core.noteRecent(card, it.frame && extra.parts ? frameRes(it, extra.parts) : res);
+  // each word in a phrase is credited on its own: a due word counts as reviewed, and every word's strength notes the result
+  if (!step.retry && it.chunkItem) creditParts(it, extra.parts || (step.q.blank != null ? [{ i: step.q.blank, ok: res === "right", near: res === "near" }] : []), t, now);
   // each particle in a typed phrase also counts toward that grammar point's strength, right or wrong on its own (§4 Parts)
   if (extra.parts && !step.retry) for (const p of extra.parts) {
     const g = Core.isParticle(it.chunks[p.i]) && grammarOf(it.chunks[p.i]), gc = g && S.cards[Core.cardId(g.id, "s")];
@@ -425,7 +447,9 @@ function record(step, outcome, extra) {
   if (q.intro.has(it.id)) {
     if (res === "right") q.rights[it.id] = (q.rights[it.id] || 0) + 1;
     const queued = q.steps.some((s, i) => i > q.n && s.t === "ask" && stepItem(s).id === it.id);
-    if ((q.rights[it.id] || 0) < 2 && !queued) ins(q.n + Core.int(q.r, 4, 7), { t: "ask", card: Core.cardId(it.id, skill === "s" ? "r" : "s"), item: it.id, intro: true });
+    // ask again with the sibling skill, or the same one when the item has only one (patterns, numbers)
+    const sks = Core.skillsOf(S.items[it.id]), other = sks.find(x => x !== skill) || skill;
+    if ((q.rights[it.id] || 0) < 2 && !queued) ins(q.n + Core.int(q.r, 4, 7), { t: "ask", card: Core.cardId(it.id, other), item: it.id, intro: true });
   }
 }
 function undo() {

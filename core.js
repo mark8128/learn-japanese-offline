@@ -45,10 +45,10 @@
   C.SKILL_NAME = { r: "Read", s: "Say", h: "Hear" };
   /* An item's skills: by kind, except numbers (§2 Numbers). Japan writes numbers in digits, so numbers are practised for saying
      and hearing only: number patterns have Say, number words Say and Hear, and numeral kanji are not taught. */
-  C.skillsOf = item => item.gen ? ["s"] : item.numeral ? [] : item.pos === "number" ? ["s", "h"] : C.SKILLS[item.kind];
+  C.skillsOf = item => item.retired || item.numeral ? [] : item.gen || item.frame ? ["s"] : item.pos === "number" ? ["s", "h"] : C.SKILLS[item.kind];
   C.inUse = (card, items) => !!items[card.item] && C.skillsOf(items[card.item]).includes(card.skill);
   C.ladder = (item, skill) => {
-    if (item.gen) return ["cued", "free"];
+    if (item.gen || item.frame) return ["cued", "free"];
     if (item.kind === "grammar") return skill === "s" ? ["choose", "free"] : ["choose"];
     if (skill === "h") return ["choose"];
     if (C.isKanaKind(item.kind) || item.kind === "kanji") return skill === "r" ? ["choose", "free"] : ["choose"];
@@ -97,6 +97,38 @@
   // a price-like amount: 2 to 5 digits, usually two significant digits then zeros, sometimes ending in 80 or 98
   const price = r => { const d = C.int(r, 2, 5), n = (C.int(r, 1, 9) * 10 + C.int(r, 0, 9)) * Math.pow(10, d - 2);
     return d >= 3 && r() < 0.25 ? Math.floor(n / 100) * 100 + [80, 98][C.int(r, 0, 1)] : n; };
+  /* ---------- sentence patterns (§2, Patterns) ---------- */
+  const SOUND = { 杯: ["はい", { 1: "いっぱい", 3: "さんばい", 6: "ろっぱい", 8: "はっぱい", 10: "じゅっぱい" }], 本: ["ほん", { 1: "いっぽん", 3: "さんぼん", 6: "ろっぽん", 8: "はっぽん", 10: "じゅっぽん" }],
+    個: ["こ", { 1: "いっこ", 6: "ろっこ", 8: "はっこ", 10: "じゅっこ" }], 枚: ["まい", {}] };
+  /* A count: n with a counter (つ, 杯, 本, 個, 枚, 人), written as Japan writes it (2杯) or in kanji (二杯), and its reading. */
+  C.count = (ctr, n) => {
+    const reading = ctr === "つ" ? TSU[n] : ctr === "人" ? NIN[n] || C.numKana(n) + "にん" : SOUND[ctr][1][n] || C.numKana(n) + SOUND[ctr][0];
+    return { forms: [n + ctr, C.numKanji(n) + ctr], reading, n, ctr };
+  };
+  /* One question from a pattern: the slots filled from the given nouns (taught, weakest first; one of the first four is
+     picked) and a fresh count, with one slot as the cloze target. Any counter the noun takes is right for the count. */
+  C.frameInstance = (f, seed, nouns, wordFor) => {
+    const r = C.rng(seed), out = { ...f, inst: true };
+    if (f.frame === "order") {
+      const pool = nouns.slice(0, 4), noun = pool[C.int(r, 0, pool.length - 1)], ctr = noun.counters[C.int(r, 0, noun.counters.length - 1)];
+      const c = C.count(ctr, C.int(r, 1, ctr === "つ" ? 5 : 4)), alts = noun.counters.filter(x => x !== ctr).map(x => C.count(x, c.n));
+      const nounJp = noun.jp, countWord = wordFor(c.forms[1]);
+      Object.assign(out, { chunks: [nounJp, "を", c.forms[0], "ください"], chunkKana: [noun.readings[0], "を", c.reading, "ください"],
+        chunkEn: [noun.en.toLowerCase() === "this" ? "this one" : noun.en, "(object marker)", c.n + " (" + ctr + ")", "please (give me)"],
+        chunkItem: [noun.id, null, countWord ? countWord.id : null, null], blanks: [0, 2], slots: [0, 2], target: [0, 2][C.int(r, 0, 1)], ask: "both",
+        chunkAlts: { 2: [[c.forms[1], c.reading], ...alts.flatMap(x => x.forms.map(f2 => [f2, x.reading]))] },
+        en: (noun.jp === "これ" ? "This one" : noun.en) + " ×" + c.n + ", please." });
+    } else if (f.frame === "party") {
+      const c = C.count("人", C.int(r, 1, 8)), w = wordFor(c.forms[1]);
+      Object.assign(out, { chunks: [c.forms[0], "です"], chunkKana: [c.reading, "です"], chunkEn: [c.n === 1 ? "1 person" : c.n + " people", "is"],
+        chunkItem: [w ? w.id : null, null], blanks: [0], slots: [0], target: 0,
+        chunkAlts: { 0: [[c.forms[1], c.reading], ...(c.n === 7 ? c.forms.map(f2 => [f2, "しちにん"]) : [])] },
+        en: c.n === 1 ? "Just me (one person)." : "There are " + c.n + " of us." });
+    } else throw new Error("unknown pattern " + f.frame);
+    out.jp = out.chunks.join(""); out.forms = [out.jp]; out.readings = [out.chunkKana.join("")]; out.romaji = [C.romaji(out.readings[0])];
+    out.meanings = [out.en.toLowerCase()];
+    return out;
+  };
   /* A grammar question's sentence (§2 Grammar): one of the given phrases that uses the particle, chosen by the seed, with
      the particle's chunk as the blank. Phrases where another particle would also be right (は or が before あります) are
      skipped, so every question has one answer. Returns null when no phrase uses it. */
@@ -257,7 +289,7 @@
       return ids.length >= 2 ? { options: C.shuffle(ids, r) } : null;
     }
     const skill = card.skill, text = C.optionText(item, skill), sig = C.signature(item, skill), conf = card.conf || {};
-    const base = ctx.list.filter(o => o.id !== item.id && !o.gen && o.kind === item.kind && ctx.taught.has(o.id) && !C.overlap(o, item));
+    const base = ctx.list.filter(o => o.id !== item.id && !o.gen && !o.frame && !o.retired && o.kind === item.kind && ctx.taught.has(o.id) && !C.overlap(o, item));
     const tier = o => item.alike && o.alike === item.alike ? 0 : conf[o.id] ? 1 : o.topic === item.topic ? 2
       : (C.isKanaKind(item.kind) ? o.row === item.row || o.col === item.col : o.ending === item.ending) ? 3 : 4;
     const ranked = C.shuffle(base, r).sort((a, b) => tier(a) - tier(b));
@@ -397,7 +429,8 @@
     if (item.kind !== "phrase" || !item.chunks || (q && q.blank != null)) return null;
     const n = item.chunks.length;
     return item.chunks.map((c, i) => {
-      const forms = [c, ...C.particleAlts(item, i)], reads = [item.chunkKana[i], ...C.particleAlts(item, i)];
+      const alt = (item.chunkAlts && item.chunkAlts[i]) || [];
+      const forms = [c, ...C.particleAlts(item, i), ...alt.map(a => a[0])], reads = [item.chunkKana[i], ...C.particleAlts(item, i), ...alt.map(a => a[1])];
       if (i === n - 1 && item.ask === "both") { const o = c === "ください" ? ["お願いします", "おねがいします"] : ["ください", "ください"]; forms.push(o[0]); reads.push(o[1]); }
       return { i, form: c, forms: forms.map(C.norm), reads: reads.map(C.norm) };
     });
@@ -458,7 +491,8 @@
     const q = { format, rung };
     if (item.kind === "grammar") q.blank = item.blankAt;
     if (format === "cued") {
-      if (item.kind === "phrase") { const need = C.clozeNeed(card, item, ctx); q.blank = need.length ? need[0] : item.blanks[(card.n || 0) % item.blanks.length]; q.left = Math.max(0, need.length - 1); }
+      if (item.frame) { q.blank = item.target; q.left = 0; }
+      else if (item.kind === "phrase") { const need = C.clozeNeed(card, item, ctx); q.blank = need.length ? need[0] : item.blanks[(card.n || 0) % item.blanks.length]; q.left = Math.max(0, need.length - 1); }
       else { const k = [...item.readings[0]]; q.cue = k[0]; q.boxes = k.length - 1; }
     }
     return q;
@@ -523,6 +557,8 @@
         if (pre.length >= budget || !pre.every(take) || budget <= 0) return false;
       }
       if (it.kind === "kanji" && !(taughtText + chosenText()).includes(it.jp)) return false;
+      // a pattern waits until at least 2 of its nouns are taught
+      if (it.frame === "order" && it.nouns.filter(n => byItem[n.id] || fresh.some(f => f.id === n.id)).length < 2) return false;
       // a grammar point waits until at least 2 taught phrases use it, so its questions have sentences Mark knows
       if (it.kind === "grammar" && C.grammarUses(it, ctx.list.filter(p => p.kind === "phrase" && (byItem[p.id] || fresh.includes(p)))).length < 2) return false;
       if ((it.alike && blocked.has("a:" + it.alike)) || (it.apart && blocked.has("p:" + it.apart))) return false;
