@@ -406,7 +406,7 @@ function record(step, outcome, extra) {
     S.cards[card.id] = card; save("cards/" + card.id, card);
   }
   const ans = { step: q.n, t: now, card: step.card, skill, rung: step.q.rung, format: step.q.format, options: step.q.options || null, pick: extra.pick, typed: extra.typed,
-    norm: extra.norm, outcome, err: extra.err || [], other: extra.other || null, reason: extra.reason || null, ms: Date.now() - (step.shownAt || Date.now()),
+    norm: extra.norm, outcome, err: extra.err || [], ...(extra.parts ? { wrongParts: extra.parts.filter(p => !p.ok).map(p => ({ i: p.i, typed: p.typed, err: p.err })) } : {}), other: extra.other || null, reason: extra.reason || null, ms: Date.now() - (step.shownAt || Date.now()),
     first: out.rated, rating: out.rating, move: out.move, before: snapshot(before), after: snapshot(card), R, place: !!step.place, quiet: S.quiet, ...(it.inst ? { inst: { jp: it.jp, ans: it.ans } } : {}) };
   q.doc.answers.push(ans); save("sessions/" + q.id, q.doc);
   step.res = { outcome, res, ...extra, before, ansIndex: q.doc.answers.length - 1, inserted: [] };
@@ -457,6 +457,22 @@ const optLabel = (o, skill) => {
   if (skill === "s" && !Core.isKanaKind(o.kind) && Core.hasKanji(t)) return `<span><span lang="ja">${esc(t)}</span><small lang="ja">${esc(Core.stripEnd(o.readings[0]))}</small></span>`;
   return `<span ${skill === "s" || isKanji(o) ? 'lang="ja"' : ""}>${esc(t)}</span>`;
 };
+/* A wrong phrase, part by part (learning.md §4 Parts): the sentence with the wrong parts marked, then one line per wrong
+   part saying what was typed and why it is wrong. Rules appear only for the part they are about. */
+function partsView(it, parts) {
+  const bad = parts.filter(p => !p.ok), n = it.chunks.length;
+  const why = p => {
+    const e = p.err[0], ch = it.chunks[p.i], en = it.chunkEn ? it.chunkEn[p.i] : "";
+    if (e === "script") return Core.isKana(ch) && /[ァ-ヺ]/.test(ch) ? "Written in katakana." : "Written in hiragana here.";
+    if (p.i === n - 1 && it.ask) return it.hint;
+    if (e === "grammar") return `${ch} marks ${en.replace(/^\(|\)$/g, "")}; ${p.other} is a different particle.`;
+    if (e === "missing") return en ? `Missing: ${en}.` : "Missing.";
+    if (p.near) return p.err.map(x => RULE[x] || x).join(" · ");
+    return en ? `Means ${en}.` : "";
+  };
+  return `<p class="frame sm" lang="ja">${it.chunks.map((c, i) => { const p = parts[i]; return p.ok ? esc(c) : `<b class="${p.near ? "pnear" : "pbad"}">${esc(c)}</b>`; }).join("")}</p>
+    <ul class="pwhy">${bad.map(p => `<li><b lang="ja" class="${p.near ? "pnear" : "pbad"}">${esc(it.chunks[p.i])}</b> ${p.typed ? `<span class="mute">not</span> <span lang="ja">${esc(p.typed)}</span>` : ""} <span class="w mute" lang="ja">${esc(why(p))}</span></li>`).join("")}</ul>`;
+}
 function answerLine(it) {
   if (isKanji(it)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is read <span lang="ja">${esc(it.readings.join("・"))}</span></p><p>${esc(it.en)}</p>`;
   if (Core.isKanaKind(it.kind)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is “${esc(it.romaji[0])}”</p>`;
@@ -522,12 +538,11 @@ function quizView() {
       const t = Core.targets(it, qq), right = romaji ? it.romaji[0] : (r.expect || t.readings[0]);
       const typedKana = r.norm && !romaji && Core.isKana(r.norm);
       stage += `<div role="status"><p class="verdict ${v[0]}">${v[1]}</p>
-        ${r.res !== "right" && r.typed && typedKana ? diffTiles(r.norm, right) : ""}
-        ${r.res === "near" && r.err && r.err.length ? `<p class="sm" style="color:var(--near)">${r.err.map(e => esc(RULE[e] || e)).join(" · ")}</p>` : ""}
+        ${r.res !== "right" && r.parts ? partsView(it, r.parts) : r.res !== "right" && r.typed && typedKana ? diffTiles(r.norm, right) : ""}
+        ${r.res === "near" && !r.parts && r.err && r.err.length ? `<p class="sm" style="color:var(--near)">${r.err.map(e => esc(RULE[e] || e)).join(" · ")}</p>` : ""}
         ${r.reason ? `<p class="sm mute tip">${esc(r.reason)}</p>` : ""}
-        ${r.res !== "right" && it.ask && qq.blank == null ? `<p class="sm mute tip" lang="ja">${esc(it.hint)}</p>` : ""}
         ${r.other ? `<p class="mute tip">${whatItIs(S.items[r.other])}</p>` : ""}
-        ${answerLine(it)}${hearBtn(it)}</div>`;
+        ${r.res !== "right" && r.parts ? `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<p>${esc(it.romaji[0])} · ${esc(it.en)}</p>` : answerLine(it)}${hearBtn(it)}</div>`;
     }
     /* one field for asking and feedback, so the keyboard stays up (design.md, Typing) */
     const val = done ? (s.res.typed || "") : (s.draft || "");
@@ -564,7 +579,7 @@ async function check(raw) {
   if (g.outcome === "digits") { s.hint = "Type the reading in kana, not digits."; s.draft = raw; repaintQuiz("#ans"); return; }
   s.hint = "";
   if (g.outcome === "unlisted") g = { ...g, outcome: "near", err: ["unlisted"] };
-  record(s, g.outcome, { typed: raw, norm: g.norm, err: g.err, other: g.other, expect: g.expect });
+  record(s, g.outcome, { typed: raw, norm: g.norm, err: g.err, other: g.other, expect: g.expect, parts: g.parts });
   if (s.check && s.res.res === "right") { repaintQuiz(); setTimeout(() => { if (S.quiz === q && q.steps[q.n] === s) toNext(); }, 650); return; }
   repaintQuiz();
 }

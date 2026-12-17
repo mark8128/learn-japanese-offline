@@ -320,10 +320,17 @@
     // a number's written form (3,500円) is accepted, since the keyboard converts the reading to it
     if (forms.includes(a)) return { outcome: a === forms[0] ? "exact" : "variant", norm: a, err: [] };
     if (/[0-9]/.test(a)) return { outcome: "digits", norm: a };
-    if (q.cue && !reads.includes(a) && reads.includes(q.cue + a)) a = q.cue + a;
-    if (forms.includes(a)) return { outcome: a === forms[0] ? "exact" : "variant", norm: a, err: [] };
-    if (reads.includes(a)) return { outcome: a === reads[0] ? "exact" : "variant", norm: a, err: [] };
-    if (C.isKana(a) && reads.some(r => C.toHira(r) === C.toHira(a))) return { outcome: "near", norm: a, err: ["script"] };
+    if (q.cue && !C.matchAny(a, forms, reads) && C.matchAny(q.cue + a, forms, reads)) a = q.cue + a;
+    const m = C.matchAny(a, forms, reads);
+    if (m) return { outcome: m === 1 && (a === forms[0] || a === reads[0]) ? "exact" : "variant", norm: a, err: [] };
+    // a phrase is graded part by part, so feedback names only the parts that were wrong (§4 Parts)
+    const parts = C.phraseParts(item, q);
+    if (parts) {
+      const res = C.gradeParts(a, parts), wrong = res.filter(p => !p.ok);
+      const near = wrong.every(p => p.near) && wrong.length <= Math.max(1, Math.floor(C.len(reads[0]) / 6));
+      return { outcome: near ? "near" : "wrong", norm: a, err: [...new Set(wrong.flatMap(p => p.err))], parts: res, expect: reads[0] };
+    }
+    if (C.isKana(a) && reads.some(r => C.toHira(r) === C.toHira(a))) return { outcome: "wrong", norm: a, err: ["script"] };
     const other = q.blank == null && ctx.list.find(o => o.id !== item.id && !o.gen && !C.isKanaKind(o.kind)
       && (o.forms.map(C.norm).includes(a) || o.readings.map(C.norm).includes(a)));
     if (other) return { outcome: "wrong", norm: a, err: [], other: other.id };
@@ -331,15 +338,86 @@
     if (C.isKana(a)) {
       let best = null;
       for (const r of reads) {
-        const L = C.len(r);
-        const allowed = item.kind === "phrase" && q.blank == null ? Math.min(2, Math.max(1, Math.floor(L / 6))) : L >= 3 ? 1 : 0;
-        if (!allowed) continue;
+        if (C.len(r) < 3) continue;
         const e = C.edits(a, r);
-        if (e.dist <= allowed && (!best || e.dist < best.dist)) best = { ...e, r };
+        if (e.dist <= 1 && !e.ops.includes("script") && (!best || e.dist < best.dist)) best = { ...e, r };
       }
       if (best) return { outcome: "near", norm: a, err: [...new Set(best.ops)], expect: best.r };
     }
     return { outcome: "wrong", norm: a, err: [] };
+  };
+  /* Mixed script (§4 Input): an answer matches a written form when each kanji is either typed as itself or replaced by its
+     part of the reading, and every kana is typed in the form's own script (katakana stays katakana). Within a word too:
+     電しゃ matches 電車/でんしゃ. Returns 1 for the first form, 2 for another, 0 for none. */
+  const NOSTART = "ゃゅょぁぃぅぇぉっーんャュョァィゥェォッン";
+  C.mixMatch = (a, form, reading) => {
+    const A = [...a], Fm = [...form], R = [...reading], memo = new Map();
+    const go = (i, j, k) => {
+      if (i === Fm.length) return j === R.length && k === A.length;
+      const key = i * 4096 + j * 64 + k; if (memo.has(key)) return memo.get(key);
+      let ok = false;
+      if (KANJI.test(Fm[i])) {
+        for (let L = 1; !ok && L <= 4 && j + L <= R.length; L++) {
+          if (L && NOSTART.includes(R[j])) break;
+          if (A[k] === Fm[i] && go(i + 1, j + L, k + 1)) ok = true;
+          else if (A.slice(k, k + L).join("") === R.slice(j, j + L).join("") && go(i + 1, j + L, k + L)) ok = true;
+        }
+      } else ok = A[k] === Fm[i] && (R[j] === Fm[i] || C.toHira(R[j] || "") === C.toHira(Fm[i])) && go(i + 1, j + 1, k + 1);
+      memo.set(key, ok); return ok;
+    };
+    return go(0, 0, 0);
+  };
+  C.matchAny = (a, forms, reads) => {
+    for (const [fi, f] of forms.entries()) if (f === a || reads.some(r => C.mixMatch(a, f, r))) return fi === 0 ? 1 : 2;
+    return reads.includes(a) ? (a === reads[0] ? 1 : 2) : 0;
+  };
+  /* A phrase's parts: its chunks, each with the forms that count as right (the other request ending too, where both work). */
+  C.phraseParts = (item, q) => {
+    if (item.kind !== "phrase" || !item.chunks || (q && q.blank != null)) return null;
+    const n = item.chunks.length;
+    return item.chunks.map((c, i) => {
+      const forms = [c], reads = [item.chunkKana[i]];
+      if (i === n - 1 && item.ask === "both") { const o = c === "ください" ? ["お願いします", "おねがいします"] : ["ください", "ください"]; forms.push(o[0]); reads.push(o[1]); }
+      return { i, form: c, forms: forms.map(C.norm), reads: reads.map(C.norm) };
+    });
+  };
+  const PARTICLES = ["は", "が", "を", "に", "で", "へ", "の", "と", "も", "から", "まで", "か"];
+  C.isParticle = s => PARTICLES.includes(s);
+  /* Split a typed phrase across its parts: as many parts right as possible, the rest given the closest leftover text.
+     Each part comes back with ok, what was typed for it, and for a wrong part its error types and whether it is a near miss. */
+  C.gradeParts = (a, parts) => {
+    const A = [...a], n = parts.length, m = A.length, best = [];
+    const okAt = (p, s) => C.matchAny(s, p.forms, p.reads) > 0;
+    for (let c = n; c >= 0; c--) { best[c] = []; for (let k = m; k >= 0; k--) {
+      if (c === n) { best[c][k] = k === m ? { score: 0 } : null; continue; }
+      let top = null;
+      for (let L = 0; k + L <= m; L++) {
+        const nx = best[c + 1][k + L]; if (!nx) continue;
+        const span = A.slice(k, k + L).join(""), ok = L > 0 && okAt(parts[c], span);
+        const cost = ok ? 0 : C.edits(C.toHira(span), C.toHira(parts[c].reads[0])).dist;
+        const score = nx.score + (ok ? 1000 : 0) - cost;
+        if (!top || score > top.score) top = { score, L, ok, span };
+      }
+      best[c][k] = top;
+    } }
+    const out = []; let k = 0;
+    for (let c = 0; c < n; c++) {
+      const st = best[c][k], p = parts[c];
+      const r = { i: p.i, part: p.form, typed: st.span, ok: st.ok, expect: p.reads[0] };
+      if (!st.ok) Object.assign(r, C.partError(st.span, p));
+      out.push(r); k += st.L;
+    }
+    return out;
+  };
+  /* What is wrong with one part: missing, another particle (a grammar error), the right kana in the wrong script, or a near miss. */
+  C.partError = (span, p) => {
+    if (!span) return { err: ["missing"], near: false };
+    const exp = p.reads[0];
+    if (C.isParticle(p.form) && C.isParticle(span)) return { err: ["grammar"], near: false, other: span };
+    if (C.isKana(span) && C.toHira(span) === C.toHira(exp)) return { err: ["script"], near: false };
+    const e = C.edits(span, exp);
+    if (e.dist === 1 && !e.ops.includes("script") && (C.len(exp) >= 3 || e.ops.includes("particle"))) return { err: [...new Set(e.ops)], near: true };
+    return { err: ["other"], near: false };
   };
   C.resultOf = outcome => outcome === "exact" || outcome === "variant" || outcome === "adjudicated" ? "right" : outcome === "near" ? "near" : "wrong";
 
@@ -369,8 +447,9 @@
   /* Blankable chunks a typed whole-phrase answer lacks; null when there is no typed answer to judge. */
   C.missedChunks = (item, norm) => {
     if (!norm || !item.chunks) return null;
-    const a = C.toHira(C.norm(norm));
-    return item.blanks.filter(i => !a.includes(C.toHira(C.norm(item.chunks[i]))) && !a.includes(C.toHira(C.norm(item.chunkKana[i]))));
+    const parts = C.phraseParts(item, {}); if (!parts) return null;
+    const res = C.gradeParts(C.norm(norm), parts);
+    return item.blanks.filter(i => !res[i].ok);
   };
   /* After falling back to the Cued rung, chunks the failed answer got right count as recalled, so the cloze drills the misses. */
   C.keptChunks = (item, weak) => weak && weak.length ? item.blanks.filter(i => !weak.includes(i)) : [];
