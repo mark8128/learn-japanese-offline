@@ -10,7 +10,7 @@
    PICTURE: the characters themselves, large. COLOUR: graphite; one hue per kind of content, green and red only for right and wrong, amber for near.
    TYPE: IBM Plex Sans with its Japanese companion. LAYOUT: controls in the thumb's reach, content above. */
 :root{color-scheme:dark;--bg:#111214;--s1:#1a1b1e;--s2:#25272b;--line:#34373c;--edge:#767b84;--ink:#f3f3f1;--mute:#aeb2b9;--ok:#7edb9c;--bad:#ff8f8a;--near:#f2b866;
- --k:#82b6ff;--t:#5ccfcb;--j:#e58ae0;--w:#bda6ff;--p:#f2b866;--btn:#33363b;--btn2:#3d4046}
+ --k:#82b6ff;--t:#5ccfcb;--j:#e58ae0;--g:#d9d27a;--w:#bda6ff;--p:#f2b866;--btn:#33363b;--btn2:#3d4046}
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}html,body{height:100%}
 body{margin:0;background:#0a0b0c;color:var(--ink);font:400 16px/1.5 "IBM Plex Sans","IBM Plex Sans JP","Yu Gothic",system-ui,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent}
 [lang=ja]{font-family:"IBM Plex Sans JP","Yu Gothic",sans-serif;word-break:auto-phrase}
@@ -18,7 +18,7 @@ h1,h2,h3,p{margin:0;font-weight:600}p{font-weight:400}button,input{font:inherit;
 button{border:0;background:none;padding:0;cursor:pointer;touch-action:manipulation;text-align:inherit}
 svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 :focus-visible{outline:2px solid #fff;outline-offset:2px}[tabindex="-1"]:focus{outline:none}
-.hira{--h:var(--k)}.kata{--h:var(--t)}.kanji{--h:var(--j)}.word{--h:var(--w)}.phrase{--h:var(--p)}
+.hira{--h:var(--k)}.kata{--h:var(--t)}.kanji{--h:var(--j)}.word{--h:var(--w)}.phrase{--h:var(--p)}.grammar{--h:var(--g)}
 #root{position:relative;height:var(--app-h,100dvh);max-width:520px;margin:auto;background:var(--bg);overflow:hidden}
 #view{height:100%;display:flex;flex-direction:column}
 .scroll{flex:1;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line) transparent}

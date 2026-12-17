@@ -41,7 +41,7 @@
   C.isKanaKind = k => k === "hira" || k === "kata";
 
   /* ---------- cards and the ladder (§2, §3) ---------- */
-  C.SKILLS = { hira: ["s", "r"], kata: ["s", "r"], kanji: ["r"], word: ["s", "r", "h"], phrase: ["s", "r", "h"] };
+  C.SKILLS = { hira: ["s", "r"], kata: ["s", "r"], kanji: ["r"], word: ["s", "r", "h"], phrase: ["s", "r", "h"], grammar: ["s", "r"] };
   C.SKILL_NAME = { r: "Read", s: "Say", h: "Hear" };
   /* An item's skills: by kind, except numbers (§2 Numbers). Japan writes numbers in digits, so numbers are practised for saying
      and hearing only: number patterns have Say, number words Say and Hear, and numeral kanji are not taught. */
@@ -49,6 +49,7 @@
   C.inUse = (card, items) => !!items[card.item] && C.skillsOf(items[card.item]).includes(card.skill);
   C.ladder = (item, skill) => {
     if (item.gen) return ["cued", "free"];
+    if (item.kind === "grammar") return skill === "s" ? ["choose", "free"] : ["choose"];
     if (skill === "h") return ["choose"];
     if (C.isKanaKind(item.kind) || item.kind === "kanji") return skill === "r" ? ["choose", "free"] : ["choose"];
     if (skill === "r") return ["choose"];
@@ -96,6 +97,20 @@
   // a price-like amount: 2 to 5 digits, usually two significant digits then zeros, sometimes ending in 80 or 98
   const price = r => { const d = C.int(r, 2, 5), n = (C.int(r, 1, 9) * 10 + C.int(r, 0, 9)) * Math.pow(10, d - 2);
     return d >= 3 && r() < 0.25 ? Math.floor(n / 100) * 100 + [80, 98][C.int(r, 0, 1)] : n; };
+  /* A grammar question's sentence (§2 Grammar): one of the given phrases that uses the particle, chosen by the seed, with
+     the particle's chunk as the blank. Phrases where another particle would also be right (は or が before あります) are
+     skipped, so every question has one answer. Returns null when no phrase uses it. */
+  C.grammarUses = (point, phrases) => phrases.filter(p => p.chunks && p.chunks.some((c, i) => c === point.jp && i < p.chunks.length - 1 && !C.particleAlts(p, i).length));
+  C.grammarInstance = (point, seed, phrases) => {
+    const uses = C.grammarUses(point, phrases); if (!uses.length) return null;
+    const p = uses[C.int(C.rng(seed), 0, uses.length - 1)], at = p.chunks.findIndex((c, i) => c === point.jp && i < p.chunks.length - 1);
+    return { ...point, inst: true, src: p.id, sentence: p.jp, en: p.en, role: point.en, chunks: p.chunks, chunkKana: p.chunkKana, chunkEn: p.chunkEn, blankAt: at };
+  };
+  /* Other particles that are also right in a phrase's chunk i: が or は before あります/います (and their questions). */
+  C.particleAlts = (p, i) => {
+    const c = p.chunks[i], next = p.chunks[i + 1] || "";
+    return (c === "は" || c === "が") && /^(あります|ありますか|ありません|います|いますか|いません)/.test(next) ? [c === "は" ? "が" : "は"] : [];
+  };
   /* One instance of a generated item: a copy with this question's number. jp is written the way Japan writes it, in digits
      (3,500円, 4時45分); forms also accept the digits without commas and the kanji numerals. */
   C.instance = (item, seed) => {
@@ -206,7 +221,7 @@
   };
 
   /* ---------- distractors (§5) ---------- */
-  C.optionText = (item, skill) => C.isKanaKind(item.kind) ? (skill === "r" ? item.romaji[0] : item.jp) : item.kind === "kanji" ? item.readings[0]
+  C.optionText = (item, skill) => item.kind === "grammar" ? (skill === "r" ? item.en : item.jp) : C.isKanaKind(item.kind) ? (skill === "r" ? item.romaji[0] : item.jp) : item.kind === "kanji" ? item.readings[0]
     : skill === "s" ? (item.pos === "number" ? item.readings[0] : C.stripEnd(item.forms[0])) : C.stripEnd(item.en);
   C.signature = (item, skill) => {
     if (C.isKanaKind(item.kind)) return [item.kind, item.mark, item.size].join("|");
@@ -236,6 +251,11 @@
   const TIERS = [{ sig: true, tol: a => Math.max(1, Math.floor(0.2 * C.len(a))), extreme: true },
     { sig: true, tol: a => Math.max(2, Math.floor(0.5 * C.len(a))), extreme: true }, { sig: false, tol: null, extreme: false }];
   C.choice = (card, item, ctx, r) => {
+    // a grammar question offers the particle and the ones it is confused with (§2 Grammar)
+    if (item.kind === "grammar") {
+      const ids = [item.id, ...(item.confuse || []).map(jp => (ctx.list.find(o => o.kind === "grammar" && o.jp === jp) || {}).id).filter(Boolean)];
+      return ids.length >= 2 ? { options: C.shuffle(ids, r) } : null;
+    }
     const skill = card.skill, text = C.optionText(item, skill), sig = C.signature(item, skill), conf = card.conf || {};
     const base = ctx.list.filter(o => o.id !== item.id && !o.gen && o.kind === item.kind && ctx.taught.has(o.id) && !C.overlap(o, item));
     const tier = o => item.alike && o.alike === item.alike ? 0 : conf[o.id] ? 1 : o.topic === item.topic ? 2
@@ -327,6 +347,7 @@
     const parts = C.phraseParts(item, q);
     if (parts) {
       const res = C.gradeParts(a, parts), wrong = res.filter(p => !p.ok);
+      if (!wrong.length) return { outcome: "variant", norm: a, err: [] };
       const near = wrong.every(p => p.near) && wrong.length <= Math.max(1, Math.floor(C.len(reads[0]) / 6));
       return { outcome: near ? "near" : "wrong", norm: a, err: [...new Set(wrong.flatMap(p => p.err))], parts: res, expect: reads[0] };
     }
@@ -376,7 +397,7 @@
     if (item.kind !== "phrase" || !item.chunks || (q && q.blank != null)) return null;
     const n = item.chunks.length;
     return item.chunks.map((c, i) => {
-      const forms = [c], reads = [item.chunkKana[i]];
+      const forms = [c, ...C.particleAlts(item, i)], reads = [item.chunkKana[i], ...C.particleAlts(item, i)];
       if (i === n - 1 && item.ask === "both") { const o = c === "ください" ? ["お願いします", "おねがいします"] : ["ください", "ください"]; forms.push(o[0]); reads.push(o[1]); }
       return { i, form: c, forms: forms.map(C.norm), reads: reads.map(C.norm) };
     });
@@ -429,12 +450,13 @@
     let format = lad[rung];
     if (format === "choose") {
       const ch = C.choice(card, item, ctx, r) || C.choice(card, item, ctx, C.rng(C.hash(card.id)));
-      if (ch) return { format, rung, options: ch.options };
+      if (ch) return { format, rung, options: ch.options, ...(item.kind === "grammar" && card.skill === "s" ? { blank: item.blankAt } : {}) };
       const typed = lad.findIndex((f, i) => i > rung && f !== "choose");
       if (typed < 0) return null;
       rung = typed; format = lad[typed];
     }
     const q = { format, rung };
+    if (item.kind === "grammar") q.blank = item.blankAt;
     if (format === "cued") {
       if (item.kind === "phrase") { const need = C.clozeNeed(card, item, ctx); q.blank = need.length ? need[0] : item.blanks[(card.n || 0) % item.blanks.length]; q.left = Math.max(0, need.length - 1); }
       else { const k = [...item.readings[0]]; q.cue = k[0]; q.boxes = k.length - 1; }
@@ -501,6 +523,8 @@
         if (pre.length >= budget || !pre.every(take) || budget <= 0) return false;
       }
       if (it.kind === "kanji" && !(taughtText + chosenText()).includes(it.jp)) return false;
+      // a grammar point waits until at least 2 taught phrases use it, so its questions have sentences Mark knows
+      if (it.kind === "grammar" && C.grammarUses(it, ctx.list.filter(p => p.kind === "phrase" && (byItem[p.id] || fresh.includes(p)))).length < 2) return false;
       if ((it.alike && blocked.has("a:" + it.alike)) || (it.apart && blocked.has("p:" + it.apart))) return false;
       fresh.push(it); budget--; if (it.alike) blocked.add("a:" + it.alike); if (it.apart) blocked.add("p:" + it.apart); return true; };
     // items queued with a \`next\` rank come first, in that order; the rest by content order (§7 Introduction order)
@@ -510,7 +534,7 @@
     const hiraFamiliar = !cfg.kataGate || (hira.length && hira.filter(i => C.level(byItem[i.id] || []) >= 2).length / hira.length >= cfg.kataGate);
     let kana = 0;
     for (const it of [...unseen("hira"), ...(hiraFamiliar ? unseen("kata") : [])]) { if (kana >= cfg.kanaPerSession || budget <= 0) break; if (take(it)) kana++; }
-    for (const it of [...unseen("word"), ...unseen("phrase"), ...unseen("kanji")].sort((a, b) => seq(a) - seq(b) || (a.kind < b.kind ? -1 : 1))) { if (budget <= 0) break; take(it); }
+    for (const it of [...unseen("word"), ...unseen("phrase"), ...unseen("kanji"), ...unseen("grammar")].sort((a, b) => seq(a) - seq(b) || (a.kind < b.kind ? -1 : 1))) { if (budget <= 0) break; take(it); }
     // steps
     const it = c => ctx.items[c.item], kanaKey = f => c => C.isKanaKind(it(c).kind) ? it(c).kind + f(it(c)) : null;
     const queue = C.unpattern(reviews, r, [kanaKey(i => i.row), kanaKey(i => i.col), c => C.isKanaKind(it(c).kind) ? null : it(c).topic]).map(c => ({ t: "ask", card: c.id }));
