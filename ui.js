@@ -1,4 +1,17 @@
+(self.LJ_V = self.LJ_V || {})["ui.js"] = "82ce0882fb2f";
 /* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
+/* A mixed set of files (scripts from two versions) can't run. Online, clear the offline copy once and reload from the
+   network; the service worker then installs a whole version. */
+(() => {
+  const vs = new Set(Object.values(self.LJ_V || {}));
+  if (vs.size > 1 && navigator.onLine && !sessionStorage.getItem("lj.heal")) {
+    sessionStorage.setItem("lj.heal", "1");
+    Promise.all([caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))), navigator.serviceWorker ? navigator.serviceWorker.getRegistrations().then(rs => Promise.all(rs.map(r => r.unregister()))) : null])
+      .finally(() => location.reload());
+    throw new Error("Mixed app versions; reloading.");
+  }
+})();
+
 {
 "use strict";
 const APP = "1.0.0", Core = window.Core;
@@ -653,7 +666,10 @@ const baseHash = () => S.base === "look" ? KIND[S.tab][2] : S.base;
 const keepScroll = {};
 function paint(top) {
   const key = S.base + (S.base === "look" ? S.tab : ""), sc = $("#view .scroll"); if (sc && shown) keepScroll[shown] = sc.scrollTop;
-  const html = S.base === "quiz" && S.quiz ? quizView() : S.base === "look" ? lookView() : learnView();
+  let html;
+  // a screen that fails to draw still shows the bottom bar and a way out, never a half-drawn page
+  try { html = S.base === "quiz" && S.quiz ? quizView() : S.base === "look" ? lookView() : learnView(); }
+  catch (e) { console.error(e); html = `<div class="scroll"><div class="none"><p>This screen didn't load (${esc(e && e.message || e)}).</p><button class="btn" data-a="reloadapp" style="margin-top:12px">Reload the app</button></div></div>${nav(S.base === "look" ? "lookup" : "learn")}`; }
   if (!patchTyping(html)) $("#view").innerHTML = html;
   const n = $("#view .scroll"); if (n) n.scrollTop = top ? 0 : (keepScroll[key] || 0); shown = key;
 }
@@ -705,6 +721,7 @@ const A = {
   tab(v) { S.find = ""; S.tab = v; if (location.hash === "#" + KIND[v][2]) paint(); else swap(KIND[v][2]); },
   clear() { S.find = ""; paint(true); $("#find").focus(); },
   retry() { boot(); },
+  reloadapp() { location.reload(); },
   item(v) { opener = v; go("item-" + v); }, swap(v) { swap("item-" + v); },
   step(v) { const it = curItem(), l = ofKind(it.kind), n = l[l.indexOf(it) + +v]; if (n) { opener = n.id; swap("item-" + n.id); setTimeout(() => { const b = $(`[data-a=step][data-v="${v}"]`); if (b) b.focus(); }, 30); } },
   close() { back(baseHash()); },

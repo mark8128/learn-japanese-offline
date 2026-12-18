@@ -1,3 +1,4 @@
+(self.LJ_V = self.LJ_V || {})["store.js"] = "82ce0882fb2f";
 /* Progress storage (docs/learning.md §9). Every document lives in this device's localStorage, so the app
    works offline. Once a GitHub token is set, changes upload to the private progress repo by themselves:
    a while after the last answer, when the app is hidden, and when the connection returns.
@@ -12,7 +13,7 @@
   // a mock API for tests, only on this machine
   const API = () => (/^(localhost|127\.0\.0\.1)$/.test(G.location.hostname) && get(K.api)) || "https://api.github.com";
   const once = f => { let p = null; return () => p || (p = f().catch(e => { p = null; throw e; })); };
-  const items = once(() => fetch("items.json").then(r => { if (!r.ok) throw new Error("items.json " + r.status); return r.json(); }));
+  const items = once(() => fetch("items.json" + (G.LJ_V && G.LJ_V["store.js"] ? "?v=" + G.LJ_V["store.js"] : "")).then(r => { if (!r.ok) throw new Error("items.json " + r.status); return r.json(); }));
   const clone = d => JSON.parse(JSON.stringify(d));
   const read = path => { const v = get(P + path); return v == null ? undefined : JSON.parse(v); };
   const paths = () => { const out = []; for (let i = 0; i < ls.length; i++) { const k = ls.key(i); if (k.startsWith(P)) out.push(k.slice(P.length)); } return out; };
