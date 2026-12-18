@@ -19,7 +19,7 @@ button{border:0;background:none;padding:0;cursor:pointer;touch-action:manipulati
 svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 :focus-visible{outline:2px solid #fff;outline-offset:2px}[tabindex="-1"]:focus{outline:none}
 .hira{--h:var(--k)}.kata{--h:var(--t)}.kanji{--h:var(--j)}.word{--h:var(--w)}.phrase{--h:var(--p)}.grammar{--h:var(--g)}
-#root{position:fixed;top:0;left:0;right:0;height:var(--app-h,100dvh);max-width:520px;margin:0 auto;background:var(--bg);overflow:hidden}
+#root{position:fixed;top:0;bottom:0;left:0;right:0;max-width:520px;margin:0 auto;background:var(--bg);overflow:hidden}.kb #root{bottom:auto;height:var(--app-h)}
 #view{height:100%;display:flex;flex-direction:column}
 .scroll{flex:1;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .mute{color:var(--mute)}.sm{font-size:14px}.hue{color:var(--h)}

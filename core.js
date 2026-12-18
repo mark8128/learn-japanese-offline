@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["core.js"] = "99d8a61f9893";
+(self.LJ_V = self.LJ_V || {})["core.js"] = "cc36154d3089";
 /* Teaching engine: pure functions implementing docs/learning.md.
    No DOM, no clock reads, no Math.random: every function takes its inputs explicitly. */
 (function (G) {

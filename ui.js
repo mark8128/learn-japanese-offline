@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["ui.js"] = "99d8a61f9893";
+(self.LJ_V = self.LJ_V || {})["ui.js"] = "cc36154d3089";
 /* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
 /* A mixed set of files (scripts from two versions) can't run. Online, clear the offline copy once and reload from the
    network; the service worker then installs a whole version. */
@@ -670,8 +670,11 @@ function paint(top) {
   // a screen that fails to draw still shows the bottom bar and a way out, never a half-drawn page
   try { html = S.base === "quiz" && S.quiz ? quizView() : S.base === "look" ? lookView() : learnView(); }
   catch (e) { console.error(e); html = `<div class="scroll"><div class="none"><p>This screen didn't load (${esc(e && e.message || e)}).</p><button class="btn" data-a="reloadapp" style="margin-top:12px">Reload the app</button></div></div>${nav(S.base === "look" ? "lookup" : "learn")}`; }
+  // leaving the typing screen: close the keyboard before the field goes, so it can't linger over the next screen
+  if (document.activeElement && document.activeElement.id === "ans" && !html.includes('id="ans"')) document.activeElement.blur();
   if (!patchTyping(html)) $("#view").innerHTML = html;
   const n = $("#view .scroll"); if (n) n.scrollTop = top ? 0 : (keepScroll[key] || 0); shown = key;
+  fitLayout();
 }
 /* Swap everything around a focused answer field without detaching it, so the phone keyboard never drops. */
 function patchTyping(html) {
@@ -783,14 +786,29 @@ const applyUpdate = () => { if (update && !(S.quiz && !S.quiz.done) && !pending(
 if ("serviceWorker" in navigator && navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener("controllerchange", () => { update = true; applyUpdate(); });
 addEventListener("hashchange", applyUpdate);
 /* keep the answer field above the on-screen keyboard where the browser reports it */
+/* Keyboard and layout (design.md, Layout). The frame is pinned to the screen's edges. While the keyboard covers part of the
+   screen it shrinks to the space above it. The keyboard is measured afresh on every screen change, keyboard, focus and
+   visibility event, and every second while the app is visible, so a missed "keyboard closed" event can't leave it wrong.
+   Leaving the typing screen closes the keyboard. */
+let fitLayout = () => { };
 { const vv = window.visualViewport, root = document.documentElement;
-  const fit = () => { if (!vv) return; if (innerHeight - vv.height > 80) { root.style.setProperty("--app-h", Math.round(vv.height) + "px"); root.style.setProperty("--kb-top", Math.round(vv.height) + "px"); scrollTo(0, 0); } else { root.style.removeProperty("--app-h"); root.style.removeProperty("--kb-top"); unshift(); } };
-  // the page itself never scrolls, only lists do; the keyboard can scroll it while focusing a field, so put it back (design.md, Layout)
-  const unshift = () => { if (scrollY || document.documentElement.scrollTop) scrollTo(0, 0); const r = document.getElementById("root"); if (r && r.scrollTop) r.scrollTop = 0; const v = document.getElementById("view"); if (v && v.scrollTop) v.scrollTop = 0; };
-  addEventListener("scroll", () => { if (!vv || innerHeight - vv.height <= 80) unshift(); }, { passive: true });
-  addEventListener("focusout", () => setTimeout(fit, 300));
-  for (const id of ["root", "view"]) { const el = document.getElementById(id); if (el) el.addEventListener("scroll", () => { if (!vv || innerHeight - vv.height <= 80) unshift(); }, { passive: true }); }
-  if (vv) { vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit); } }
+  // the page itself never scrolls, only lists do; the keyboard can scroll it while focusing a field, so put it back
+  const unshift = () => { if (scrollY || root.scrollTop) scrollTo(0, 0); for (const id of ["root", "view"]) { const el = document.getElementById(id); if (el && el.scrollTop) el.scrollTop = 0; } };
+  fitLayout = () => {
+    // a typed answer field that is no longer on screen must not keep the keyboard up
+    const a = document.activeElement; if (a && a.tagName === "INPUT" && !a.isConnected) a.blur();
+    const kb = !!vv && innerHeight - vv.height > 80;
+    root.classList.toggle("kb", kb);
+    if (kb) { root.style.setProperty("--app-h", Math.round(vv.height) + "px"); root.style.setProperty("--kb-top", Math.round(vv.height) + "px"); scrollTo(0, 0); }
+    else { root.style.removeProperty("--app-h"); root.style.removeProperty("--kb-top"); unshift(); }
+  };
+  const later = () => { fitLayout(); setTimeout(fitLayout, 350); };
+  addEventListener("scroll", () => { if (!root.classList.contains("kb")) unshift(); }, { passive: true });
+  for (const id of ["root", "view"]) { const el = document.getElementById(id); if (el) el.addEventListener("scroll", () => { if (!root.classList.contains("kb")) unshift(); }, { passive: true }); }
+  addEventListener("focusin", later); addEventListener("focusout", later); addEventListener("resize", later); addEventListener("hashchange", later);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) later(); });
+  if (vv) { vv.addEventListener("resize", fitLayout); vv.addEventListener("scroll", fitLayout); }
+  setInterval(() => { if (!document.hidden) fitLayout(); }, 1000); }
 if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__lj = { S, Core };
 boot();
 }
