@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["ui.js"] = "82ce0882fb2f";
+(self.LJ_V = self.LJ_V || {})["ui.js"] = "99d8a61f9893";
 /* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
 /* A mixed set of files (scripts from two versions) can't run. Online, clear the offline copy once and reload from the
    network; the service worker then installs a whole version. */
@@ -784,7 +784,12 @@ if ("serviceWorker" in navigator && navigator.serviceWorker.controller) navigato
 addEventListener("hashchange", applyUpdate);
 /* keep the answer field above the on-screen keyboard where the browser reports it */
 { const vv = window.visualViewport, root = document.documentElement;
-  const fit = () => { if (!vv) return; if (innerHeight - vv.height > 80) { root.style.setProperty("--app-h", Math.round(vv.height) + "px"); root.style.setProperty("--kb-top", Math.round(vv.height) + "px"); scrollTo(0, 0); } else { root.style.removeProperty("--app-h"); root.style.removeProperty("--kb-top"); } };
+  const fit = () => { if (!vv) return; if (innerHeight - vv.height > 80) { root.style.setProperty("--app-h", Math.round(vv.height) + "px"); root.style.setProperty("--kb-top", Math.round(vv.height) + "px"); scrollTo(0, 0); } else { root.style.removeProperty("--app-h"); root.style.removeProperty("--kb-top"); unshift(); } };
+  // the page itself never scrolls, only lists do; the keyboard can scroll it while focusing a field, so put it back (design.md, Layout)
+  const unshift = () => { if (scrollY || document.documentElement.scrollTop) scrollTo(0, 0); const r = document.getElementById("root"); if (r && r.scrollTop) r.scrollTop = 0; const v = document.getElementById("view"); if (v && v.scrollTop) v.scrollTop = 0; };
+  addEventListener("scroll", () => { if (!vv || innerHeight - vv.height <= 80) unshift(); }, { passive: true });
+  addEventListener("focusout", () => setTimeout(fit, 300));
+  for (const id of ["root", "view"]) { const el = document.getElementById(id); if (el) el.addEventListener("scroll", () => { if (!vv || innerHeight - vv.height <= 80) unshift(); }, { passive: true }); }
   if (vv) { vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit); } }
 if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__lj = { S, Core };
 boot();

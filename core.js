@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["core.js"] = "82ce0882fb2f";
+(self.LJ_V = self.LJ_V || {})["core.js"] = "99d8a61f9893";
 /* Teaching engine: pure functions implementing docs/learning.md.
    No DOM, no clock reads, no Math.random: every function takes its inputs explicitly. */
 (function (G) {
@@ -85,6 +85,11 @@
   const THO = ["", "せん", "にせん", "さんぜん", "よんせん", "ごせん", "ろくせん", "ななせん", "はっせん", "きゅうせん"];
   const below = n => THO[Math.floor(n / 1000)] + HUN[Math.floor(n / 100) % 10] + (Math.floor(n / 10) % 10 ? U[Math.floor(n / 10) % 10].replace("いち", "") + "じゅう" : "") + U[n % 10];
   C.numKana = n => n >= 10000 ? below(Math.floor(n / 10000)) + "まん" + below(n % 10000) : below(n);
+  /* A number's reading in the groups romaji spaces apart: さんまん ごせん はっぴゃく. */
+  const belowParts = n => [THO[Math.floor(n / 1000)], HUN[Math.floor(n / 100) % 10], Math.floor(n / 10) % 10 ? U[Math.floor(n / 10) % 10].replace("いち", "") + "じゅう" + U[n % 10] : U[n % 10]].filter(Boolean);
+  C.numParts = n => n >= 10000 ? [below(Math.floor(n / 10000)) + "まん", ...belowParts(n % 10000)] : belowParts(n);
+  /* Romaji for kana in parts, spaced like the phrase romaji (particles を as o, は as wa), first letter capitalised. */
+  C.romajiParts = (parts, cap) => { const r = parts.map((k, i) => k === "を" ? "o" : k === "は" && i > 0 ? "wa" : C.romaji(k)).join(" "); return cap ? r.charAt(0).toUpperCase() + r.slice(1) : r; };
   const belowK = n => [[1000, "千"], [100, "百"], [10, "十"]].reduce((a, [v, k]) => { const d = Math.floor(n / v) % 10; return a + (d ? (d === 1 ? "" : UK[d]) + k : ""); }, "") + UK[n % 10];
   C.numKanji = n => n >= 10000 ? (Math.floor(n / 10000) === 1 ? "一" : belowK(Math.floor(n / 10000))) + "万" + belowK(n % 10000) : belowK(n);
   const comma = n => String(n).replace(/\B(?=(\d{3})+$)/g, ",");
@@ -111,7 +116,8 @@
   C.frameInstance = (f, seed, nouns, wordFor) => {
     const r = C.rng(seed), out = { ...f, inst: true };
     if (f.frame === "order") {
-      const pool = nouns.slice(0, 4), noun = pool[C.int(r, 0, pool.length - 1)], ctr = noun.counters[C.int(r, 0, noun.counters.length - 1)];
+      // the answer always uses the thing's usual counter when ordering (its first); the others it takes are accepted too
+      const pool = nouns.slice(0, 4), noun = pool[C.int(r, 0, pool.length - 1)], ctr = noun.counters[0];
       const c = C.count(ctr, C.int(r, 1, ctr === "つ" ? 5 : 4)), alts = noun.counters.filter(x => x !== ctr).map(x => C.count(x, c.n));
       const nounJp = noun.jp, countWord = wordFor(c.forms[1]);
       Object.assign(out, { chunks: [nounJp, "を", c.forms[0], "ください"], chunkKana: [noun.readings[0], "を", c.reading, "ください"],
@@ -126,7 +132,7 @@
         chunkAlts: { 0: [[c.forms[1], c.reading], ...(c.n === 7 ? c.forms.map(f2 => [f2, "しちにん"]) : [])] },
         en: c.n === 1 ? "Just me (one person)." : "There are " + c.n + " of us." });
     } else throw new Error("unknown pattern " + f.frame);
-    out.jp = out.chunks.join(""); out.forms = [out.jp]; out.readings = [out.chunkKana.join("")]; out.romaji = [C.romaji(out.readings[0])];
+    out.jp = out.chunks.join(""); out.forms = [out.jp]; out.readings = [out.chunkKana.join("")]; out.romaji = [C.romajiParts(out.chunkKana, true)];
     out.meanings = [out.en.toLowerCase()];
     return out;
   };
@@ -149,8 +155,9 @@
   C.instance = (item, seed) => {
     const r = C.rng(seed), g = item.gen; let n, unit = "", kana, en, extra = [];
     const W = (x, u) => [comma(x) + u, x + u, C.numKanji(x) + u];
-    if (g === "yen") { n = price(r); unit = "円"; kana = yenKana(n); en = "¥" + comma(n); }
-    else if (g === "number") { n = [C.int(r, 11, 99), C.int(r, 100, 999), C.int(r, 1000, 9999), C.int(r, 10000, 99999)][C.int(r, 0, 3)]; kana = C.numKana(n); en = comma(n); }
+    let ro = null;
+    if (g === "yen") { n = price(r); unit = "円"; kana = yenKana(n); en = "¥" + comma(n); const ps = C.numParts(n); if (n % 10 === 4) ps[ps.length - 1] = ps[ps.length - 1].replace(/よん$/, "よ"); ro = C.romajiParts([...ps, "えん"]); }
+    else if (g === "number") { n = [C.int(r, 11, 99), C.int(r, 100, 999), C.int(r, 1000, 9999), C.int(r, 10000, 99999)][C.int(r, 0, 3)]; kana = C.numKana(n); en = comma(n); ro = C.romajiParts(C.numParts(n)); }
     else if (g === "minutes") { n = C.int(r, 1, 59); unit = "分"; kana = C.minKana(n); en = n + (n === 1 ? " minute" : " minutes");
       if (/じゅっぷん/.test(kana)) extra.push(kana.replace("じゅっぷん", "じっぷん")); }
     else if (g === "people") { n = C.int(r, 1, 10); unit = "人"; kana = NIN[n] || C.numKana(n) + "にん"; en = n === 1 ? "1 person" : n + " people"; }
@@ -162,17 +169,17 @@
       const forms = m === 30 ? [h + "時半", C.numKanji(h) + "時半", h + "時30分", C.numKanji(h) + "時三十分"] : m ? [h + "時" + m + "分", C.numKanji(h) + "時" + C.numKanji(m) + "分"] : [h + "時", C.numKanji(h) + "時"];
       kana = C.hourKana(h) + (m === 30 ? "はん" : m ? C.minKana(m) : "");
       const readings = [kana, ...(m === 30 ? [C.hourKana(h) + "さんじゅっぷん"] : [])];
-      return finish(item, forms, readings, h + ":" + String(m).padStart(2, "0"));
+      return finish(item, forms, readings, h + ":" + String(m).padStart(2, "0"), C.romajiParts([C.hourKana(h), ...(m === 30 ? ["はん"] : m ? [C.minKana(m)] : [])]));
     }
     else throw new Error("unknown generator " + g);
-    return finish(item, [...new Set(W(n, unit))], [kana, ...extra], en);
+    return finish(item, [...new Set(W(n, unit))], [kana, ...extra], en, ro);
   };
   // shared tail: しち is accepted for a 7 in the ones place (しちにん, じゅうしち), never in 700 or 7,000 (ななひゃく, ななせん) or ななつ
   const SEVEN = /なな(?!じゅう|ひゃく|せん|まん|つ)/g;
-  const finish = (item, forms, readings, en) => {
+  const finish = (item, forms, readings, en, ro) => {
     const more = readings.filter(k => k.match(SEVEN)).map(k => k.replace(SEVEN, "しち"));
     const all = [...readings, ...more];
-    return { ...item, jp: forms[0], forms, readings: all, romaji: [C.romaji(all[0])], en, meanings: [en.toLowerCase()], inst: true };
+    return { ...item, jp: forms[0], forms, readings: all, romaji: [ro || C.romaji(all[0])], en, meanings: [en.toLowerCase()], inst: true };
   };
   C.cardId = (itemId, skill) => itemId + "." + skill;
   C.newCard = (item, skill, today) => ({ id: C.cardId(item.id, skill), item: item.id, kind: item.kind, skill, state: "learning",
@@ -355,7 +362,11 @@
     return { dist: d[n][m], ops: ops.reverse() };
   };
   /* Targets for a question: the full item, or one phrase chunk on the cued rung. */
-  C.targets = (item, q) => q.blank != null ? { forms: [item.chunks[q.blank]], readings: [item.chunkKana[q.blank]] } : { forms: item.forms, readings: item.readings };
+  C.targets = (item, q) => {
+    if (q.blank == null) return { forms: item.forms, readings: item.readings };
+    const alt = (item.chunkAlts && item.chunkAlts[q.blank]) || [];
+    return { forms: [item.chunks[q.blank], ...alt.map(a => a[0])], readings: [item.chunkKana[q.blank], ...alt.map(a => a[1])] };
+  };
   /* Grade a typed answer. Returns { outcome, err, other, norm, expect }.
      outcome: exact | variant | near | wrong | unlisted | keyboard | empty */
   C.grade = (item, card, q, raw, ctx) => {
