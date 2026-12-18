@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["ui.js"] = "cc36154d3089";
+(self.LJ_V = self.LJ_V || {})["ui.js"] = "acd9ebbf4826";
 /* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
 /* A mixed set of files (scripts from two versions) can't run. Online, clear the offline copy once and reload from the
    network; the service worker then installs a whole version. */
@@ -620,8 +620,9 @@ function quizView() {
 }
 function endView() {
   const q = S.quiz, firsts = new Map();
-  for (const s of q.steps) if (s.t === "ask" && s.res && !s.retry && !firsts.has(s.card)) firsts.set(s.card, s.res);
-  const l = [...firsts].map(([id, r]) => ({ c: id, it: stepItem({ card: id }), r })), ok = l.filter(x => x.r.res === "right").length;
+  // each row is the question as it was asked: a pattern, number or grammar question keeps its own sentence
+  for (const s of q.steps) if (s.t === "ask" && s.res && !s.retry && !firsts.has(s.card)) firsts.set(s.card, s);
+  const l = [...firsts].map(([id, s]) => ({ c: id, it: stepItem(s), r: s.res })), ok = l.filter(x => x.r.res === "right").length;
   const missed = l.filter(x => x.r.res !== "right");
   const rows = [...missed, ...l.filter(x => x.r.res === "right")].map(x => {
     const col = x.r.res === "right" ? "ok" : q.checkRun ? "mute" : x.r.res === "near" ? "near" : "bad", txt = x.r.res === "right" ? (q.checkRun ? "Known" : "Right") : q.checkRun ? "To learn" : x.r.res === "near" ? "Nearly" : "Missed";
@@ -752,8 +753,9 @@ const A = {
   showme() { const s = S.quiz.steps[S.quiz.n]; if (s.res) return; record(s, "shown", { typed: null }); repaintQuiz(); },
   undo() { undo(); repaintQuiz(".opt:not([disabled])"); },
   report() { const q = S.quiz, s = q.steps[q.n]; s.res.reported = true; const a = q.doc.answers[s.res.ansIndex]; if (a) { a.report = true; save("sessions/" + q.id, q.doc); } repaintQuiz(); },
-  again() { const q = S.quiz, missed = []; for (const s of q.steps) if (s.t === "ask" && s.res && !s.retry && s.res.res !== "right" && !missed.includes(s.card)) missed.push(s.card);
-    newRun("practice", "Retry", missed.map(c => ({ t: "ask", card: c }))); advanceSkips(); paint(true); repaintQuiz(); },
+  again() { const q = S.quiz, missed = []; for (const s of q.steps) if (s.t === "ask" && s.res && !s.retry && s.res.res !== "right" && !missed.some(m => m.card === s.card)) missed.push(s);
+    // retry the same questions that were missed, the same number or sentence included
+    newRun("practice", "Retry", missed.map(s => ({ t: "ask", card: s.card, ...(s.inst ? { inst: s.inst } : {}) }))); advanceSkips(); paint(true); repaintQuiz(); },
   finish() { finishRun(); S.quiz = null; back("learn"); },
   syncSetup() { S.syncForm = {}; paintSync(); $("#tok").focus(); }, syncCancel() { S.syncForm = null; paintSync(); const b = $("[data-a=syncSetup]"); if (b) b.focus(); },
   syncNow() { SY.push(); }, syncOff() { SY.disconnect(); }, useRemote() { chooseSync(true); }, keepLocal() { chooseSync(false); },
