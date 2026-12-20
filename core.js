@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["core.js"] = "fbe3d6f7fefa";
+(self.LJ_V = self.LJ_V || {})["core.js"] = "7f38b08012a8";
 /* Teaching engine: pure functions implementing docs/learning.md.
    No DOM, no clock reads, no Math.random: every function takes its inputs explicitly. */
 (function (G) {
@@ -142,6 +142,96 @@
     const c = p.chunks[i], next = p.chunks[i + 1] || "";
     return (c === "は" || c === "が") && /^(あります|ありますか|ありません|います|いますか|いません)/.test(next) ? [c === "は" ? "が" : "は"] : [];
   };
+  /* ---------- verb and adjective forms (learning.md §2, Forms) ----------
+     A form is built from the dictionary form by rule. `c` is the verb's kind: "る" (drop る), "う" (the last sound moves), or
+     "irr" (する, 来る). All functions work on the kanji and the kana spelling alike, since only the kana ending changes. */
+  const ROW = { う: "わいえ", く: "かきけ", ぐ: "がぎげ", す: "さしせ", つ: "たちて", ぬ: "なにね", ぶ: "ばびべ", む: "まみめ", る: "らりれ" };
+  const TE = { う: "って", つ: "って", る: "って", む: "んで", ぶ: "んで", ぬ: "んで", く: "いて", ぐ: "いで", す: "して" };
+  const cut = w => w.slice(0, -1), end = w => w.slice(-1);
+  const stem = (w, c, i) => c === "る" ? cut(w) : cut(w) + ROW[end(w)][i];
+  // [kanji, kana] of する and 来る by stem: before ます, て, ない, ば
+  const irr = (jp, kana, at) => jp === "来る" ? [{ i: "来", te: "来て", a: "来", ba: "来れ" }[at], { i: "き", te: "きて", a: "こ", ba: "くれ" }[at]] : [jp, kana].map(x => x.slice(0, -2) + { i: "し", te: "して", a: "し", ba: "すれ" }[at]);
+  const verbBase = (v, at) => {
+    const { jp } = v, kana = v.readings[0], c = v.verb;
+    if (c === "irr") return irr(jp, kana, at);
+    if (at === "te") return [jp, kana].map(x => c === "る" ? cut(x) + "て" : cut(x) + (jp === "行く" ? "って" : TE[end(x)]));
+    if (at === "ba") return [jp, kana].map(x => c === "る" ? cut(x) + "れ" : stem(x, c, 2));
+    return [jp, kana].map(x => stem(x, c, at === "a" ? 0 : 1));
+  };
+  /* Every form: what it is built on (at), what is added, its English from the verb's words, and which words take it. */
+  const V = w => !!w.verb, ACT = w => !!w.verb && w.act, ADJ = w => w.adj, EQ = w => !!w.eq;
+  C.FORMS = {
+    desu: { on: EQ, add: "です", goal: w => "It's " + w.eq + "." },
+    ka: { on: w => EQ(w) || ACT(w), goal: w => w.eq ? "Is it " + w.eq + "?" : "Will you " + w.v[0] + "?" },
+    masu: { on: V, at: "i", add: "ます", goal: w => w.state ? w.v[0] + "s" : "will " + w.v[0] },
+    masen: { on: V, at: "i", add: "ません", goal: w => w.state ? "doesn't " + w.v[0] : "won't " + w.v[0] },
+    mashita: { on: V, at: "i", add: "ました", goal: w => w.v[1] },
+    tai: { on: ACT, at: "i", add: "たい", goal: w => "want to " + w.v[0] },
+    mashou: { on: ACT, at: "i", add: "ましょう", goal: w => "let's " + w.v[0] },
+    can: { on: w => ACT(w) && w.verb !== "irr", goal: w => "can " + w.v[0] },
+    te: { on: ACT, at: "te", add: "", after: "ください", goal: w => "Please " + w.v[0] + "." },
+    teiru: { on: w => V(w) && !!w.v[2], at: "te", add: "います", goal: w => "is " + w.v[2] },
+    temo: { on: ACT, at: "te", add: "もいいですか", goal: w => "May I " + w.v[0] + "?" },
+    temorau: { on: ACT, at: "te", add: "もらえますか", goal: w => "Could you " + w.v[0] + " for me?" },
+    naide: { on: ACT, at: "a", add: "ないで", after: "ください", goal: w => "Please don't " + w.v[0] + "." },
+    nakute: { on: ACT, at: "a", add: "なくて", after: "大丈夫です", goal: w => "No need to " + w.v[0] + "." },
+    ba: { on: ACT, at: "ba", add: "ば", goal: w => "if I " + w.v[0] },
+    ku: { on: ADJ, add: "く", after: "なります", goal: w => "gets " + w.en.toLowerCase() },
+    katta: { on: ADJ, add: "かったです", goal: w => "It was " + w.en.toLowerCase() + "." },
+  };
+  const DROP = w => w.verb === "る" ? `${w.jp} is a る-verb: drop る` : null;
+  /* A word in a form: spellings, its rule case (k), why it looks like that, and the mistakes the rule invites (in kana). */
+  C.conj = (w, form) => {
+    const f = C.FORMS[form], jp = w.jp, kana = w.readings[0], l = end(kana), mk = (p, k, why, slips, alts) => {
+      const right = p[1]; return { jp: p[0], kana: right, k, why, alts: alts || [], slips: [...new Set(slips)].filter(x => x !== right && !(alts || []).includes(x)) }; };
+    if (form === "desu") return mk([jp + "です", kana + "です"], "です", "です goes after a thing: it's that thing.", [kana + "ますか", kana + "ます", kana + "ですか"]);
+    if (form === "ka") { if (w.eq) return mk([jp + "ですか", kana + "ですか"], "ですか", "か at the end makes it a question: です, ですか.", [kana + "です", kana + "ますか", kana + "ません"]);
+      const m = C.conj(w, "masu"); return mk([m.jp + "か", m.kana + "か"], "ますか", "か at the end makes it a question: ます, ますか.", [m.kana, kana + "ですか", m.kana + "です"]); }
+    if (w.adj) { const a = cut(jp), b = cut(kana); return form === "ku" ? mk([a + "く", b + "く"], "い", `${jp}: い becomes く.`, [kana + "く", b + "に", kana])
+      : mk([a + "かったです", b + "かったです"], "い", `${jp}: い becomes かった.`, [kana + "でした", kana + "かったです", b + "くたです"], [b + "かった"]); }
+    if (form === "can") { const r = w.verb === "る", p = [jp, kana].map(x => (r ? cut(x) + "られ" : stem(x, "う", 2)) + "ます");
+      return mk(p, w.verb, r ? DROP(w) + ", add られます." : `${jp} is an う-verb: ${l} becomes ${ROW[l][2]}, then ます.`,
+        r ? [cut(kana) + "ます", kana + "られます", cut(kana) + "りえます"] : [stem(kana, "う", 1) + "ます", stem(kana, "う", 1) + "られます", kana + "られます"], r ? [cut(kana) + "れます"] : []); }
+    const p = verbBase(w, f.at).map(x => x + f.add), X = f.add, c = w.verb, irregular = `${jp} is irregular: ${verbBase(w, f.at)[1]}${X ? " + " + X : ""}.`;
+    if (f.at === "te") {
+      const k = c === "irr" ? "irregular" : c === "る" ? "る" : jp === "行く" ? "行く" : TE[l].replace("いで", "いて"), tail = X ? `, then ${X}` : "";
+      const all = c === "る" ? [cut(kana) + "って", cut(kana) + "りて", kana + "て"] : c === "irr" ? [cut(kana) + "って", kana + "て", cut(kana) + "いて"] : [...["って", "んで", "いて", "して"].map(t => cut(kana) + t), stem(kana, "う", 1) + "て"];
+      const why = { る: DROP(w) + ", add て", irregular: `${jp} is irregular: ${verbBase(w, "te")[1]}`, 行く: "行く is the one く-verb that takes って", って: `${jp}: う, つ and る become って`, んで: `${jp}: む, ぶ and ぬ become んで`, いて: `${jp}: く becomes いて${l === "ぐ" ? ", and ぐ becomes いで" : ""}`, して: `${jp}: す becomes して` }[k];
+      return mk(p, k, why + tail + ".", all.map(x => x + X));
+    }
+    const i = { i: 1, a: 0, ba: 2 }[f.at], other = { i: [2, 0], a: [1, 2], ba: [1, 0] }[f.at];
+    if (c === "irr") return mk(p, "irregular", irregular, [kana + X, cut(kana) + X, cut(kana) + "り" + X]);
+    if (c === "る") return mk(p, "る", DROP(w) + `, add ${f.at === "ba" ? "れば" : X}.`, f.at === "ba" ? [cut(kana) + "ば", kana + "ば", cut(kana) + "りば"] : [kana + X, cut(kana) + "り" + X, cut(kana) + "ら" + X]);
+    return mk(p, "う", `${jp} is an う-verb: ${l} becomes ${ROW[l][i]}, then ${X}.`, [kana + X, ...other.map(o => stem(kana, "う", o) + X), cut(kana) + X]);
+  };
+  /* One question on a form (learning.md §2, Forms): a word Mark knows, put into the form. Like a number rule, it draws the
+     word whose rule case is shakiest. Returns null when he knows no word that takes the form. */
+  C.formInstance = (pt, seed, words, mem) => {
+    const f = C.FORMS[pt.form], r = C.rng(seed), fit = words.filter(f.on); if (!fit.length) return null;
+    const one = () => { const w = fit[C.int(r, 0, fit.length - 1)]; return { w, x: C.conj(w, pt.form) }; }, all = [one()];
+    if (mem && r() >= 0.34) for (let i = 0; i < 12; i++) all.push(one());
+    const need = d => C.need({ o: pt.id, k: d.x.k }, mem), { w, x } = all.reduce((a, b) => need(b) > need(a) ? b : a);
+    const goal = f.goal(w), means = [...new Set(Object.keys(C.FORMS).filter(k => k !== pt.form && C.FORMS[k].on(w) && k !== "nakute").map(k => C.FORMS[k].goal(w)))].filter(m => m !== goal);
+    while (means.length < 3) means.push(["Where is " + (w.eq || "it") + "?", "Not " + (w.eq || w.en.toLowerCase()) + ".", "Only " + (w.eq || w.en.toLowerCase()) + "."][means.length]);
+    return { ...pt, inst: true, jp: x.jp, word: { id: w.id, jp: w.jp, kana: w.readings[0], en: w.en }, goal, en: goal, after: f.after || "", why: x.why, means,
+      forms: [x.jp, ...(x.alts || []).filter(a => a === x.kana)], readings: [x.kana, ...x.alts, ...(pt.form === "tai" ? [x.kana + "です"] : [])], romaji: [C.romaji(x.kana)],
+      segs: [{ kana: x.kana, alts: [...x.alts, ...(pt.form === "tai" ? [x.kana + "です"] : [])], soft: [], slips: x.slips, kc: { o: pt.id, k: x.k } }], avail: [...new Set(fit.map(v => C.conj(v, pt.form).k))] };
+  };
+
+  /* ---------- what a phrase needs (learning.md §2, Known parts) ----------
+     needs: ids of every word, rule and grammar point a phrase (or a form point) is made of. Nothing appears in a phrase before it
+     has been taught. */
+  C.taughtIds = cards => new Set(Object.values(cards).map(c => c.item));
+  C.missing = (item, has, items, seen = new Set()) => {
+    const out = [];
+    for (const id of item.needs || []) { const n = items[id]; if (!n || has(id) || seen.has(id)) continue; seen.add(id); out.push(...C.missing(n, has, items, seen), n); }
+    return out;
+  };
+  /* Phrases whose every part is known, or known but for one point (the one being taught). */
+  C.readable = (phrases, has, items, except) => phrases.filter(p => p.needs && !p.retired && !p.frame && !C.missing(p, id => id === except || has(id), items).length);
+  /* A phrase taught before its parts were waits until they are, unless it is already learned (in Review). */
+  C.held = (card, items, has) => items[card.item].kind === "phrase" && card.state !== "review" && C.missing(items[card.item], has, items).length > 0;
+
   /* ---------- number patterns (learning.md §2, Numbers) ----------
      A number is said in segments, and each segment exercises one piece of knowledge (kc): a special case or the plain rule of
      a pattern item ({ o: item id, k: case }), or a fact with its own word ({ w: word }). Segments are graded one by one, so a
@@ -237,7 +327,7 @@
     return { ...item, jp: d.forms[0], forms: [...new Set(d.forms)], readings, romaji: [ro], en: d.en, meanings: [d.en.toLowerCase()], segs: d.segs, ctr: d.ctr, n: d.n, inst: true };
   };
   /* Special cases of a rule a card hasn't had right yet, apart from those this question asks. */
-  C.openCases = (item, card, inst) => (C.CASES[item.id] || []).filter(k => !(card.cases && (card.cases[k] || []).includes(1)) && !(inst && inst.segs.some(g => g.kc.o === item.id && g.kc.k === k)));
+  C.openCases = (item, card, inst) => (item.avail || C.CASES[item.id] || []).filter(k => !(card.cases && (card.cases[k] || []).includes(1)) && !(inst && inst.segs.some(g => g.kc.o === item.id && g.kc.k === k)));
   C.noteCase = (card, k, res) => { card.cases = { ...(card.cases || {}) }; card.cases[k] = [...(card.cases[k] || []), res === "right" ? 1 : res === "near" ? 0.5 : 0].slice(-5); return card; };
   /* What went wrong in one segment: the sound change, another counter, another number, or a near miss. */
   C.segError = (span, g) => {
@@ -254,7 +344,7 @@
   };
   C.cardId = (itemId, skill) => itemId + "." + skill;
   C.newCard = (item, skill, today) => ({ id: C.cardId(item.id, skill), item: item.id, kind: item.kind, skill, state: "learning",
-    rung: 0, since: today, intro: today, last: null, miss: 0, lapseRun: 0, lapses: 0, n: 0, seen: 0, fsrs: null, conf: {} });
+    rung: 0, since: today, intro: today, last: null, miss: 0, lapseRun: 0, lapses: 0, n: 0, seen: 0, fsrs: null, conf: {}, recent: [], rv: C.RECENT_V });
 
   C.dueDay = c => c.state === "learning" ? (c.last ? C.addDays(c.last, 1) : C.addDays(c.intro, 1)) : C.day(c.fsrs.due);
   C.isDue = (c, today) => c.state !== "suspended" && c.last !== today && C.dueDay(c) <= today;
@@ -266,6 +356,7 @@
      (card.recent: 1 right, 0.5 near, 0 wrong, the last 10, unrated ones included), so misses show even before the schedule
      reacts. An item is as strong as its weakest card. */
   C.RECENT = 10;
+  C.RECENT_V = 2; // how card.recent was built; cards with an older value are rebuilt from the logs
   C.cardStrength = c => {
     const base = c.state === "review" && c.fsrs ? 0.3 + 0.7 * Math.min(1, Math.log(1 + c.fsrs.stability) / Math.log(22)) : 0.1 + 0.08 * (c.rung || 0);
     const r = c.recent || [], acc = r.length ? r.reduce((a, b) => a + b, 0) / r.length : 1;
@@ -282,6 +373,8 @@
     for (const s of [...sessions].sort((a, b) => (a.started || a.id || "") < (b.started || b.id || "") ? -1 : 1)) {
       const lastRes = {};
       for (const a of s.answers || []) {
+        // an attempt above the step the card had reached says nothing about how well it was known
+        if (a.before && a.before.state === "learning" && a.rung > a.before.rung && !a.place) continue;
         const res = C.resultOf(a.outcome === "shown" ? "wrong" : a.outcome);
         if (!(a.card in lastRes) || lastRes[a.card] === "right") out[a.card] = [...(out[a.card] || []), res === "right" ? 1 : res === "near" ? 0.5 : 0].slice(-C.RECENT);
         lastRes[a.card] = res;
@@ -362,6 +455,8 @@
   const TIERS = [{ sig: true, tol: a => Math.max(1, Math.floor(0.2 * C.len(a))), extreme: true },
     { sig: true, tol: a => Math.max(2, Math.floor(0.5 * C.len(a))), extreme: true }, { sig: false, tol: null, extreme: false }];
   C.choice = (card, item, ctx, r) => {
+    // a form: build it (the right form among the mistakes its rule invites) or read it (its meaning among the word's other forms)
+    if (item.form) return item.segs ? { options: C.shuffle([item.id, ...C.shuffle(card.skill === "r" ? item.means : item.segs[0].slips, r).slice(0, 3).map(k => "~" + k)], r) } : null;
     // a sound question offers the right reading and ways of getting the sound change wrong; "~" marks an option that is not an item
     if (item.gen === "sound" && item.segs) {
       const g = item.segs[item.segs.length - 1], pre = item.segs.slice(0, -1).map(x => x.kana).join("");
@@ -467,6 +562,9 @@
     if (/[0-9]/.test(a)) return { outcome: "digits", norm: a };
     if (q.cue && !C.matchAny(a, forms, reads) && C.matchAny(q.cue + a, forms, reads)) a = q.cue + a;
     const m = C.matchAny(a, forms, reads);
+    // a form typed with its kanji is judged by its kana
+    if (item.form && !m && item.word && C.hasKanji(a)) { let k = 0; const { jp, kana } = item.word; while (k < jp.length && k < kana.length && jp[jp.length - 1 - k] === kana[kana.length - 1 - k]) k++;
+      const root = jp.slice(0, jp.length - k); if (root && a.startsWith(root)) a = kana.slice(0, kana.length - k) + a.slice(root.length); }
     if (item.segs && q.blank == null && C.isKana(a)) {
       const res = C.gradeParts(a, item.segs.map((g, i) => ({ i, form: g.kana, forms: [g.kana], reads: [g.kana, ...g.alts, ...(g.soft || [])], seg: g })));
       const wrong = res.filter(p => !p.ok);
@@ -607,13 +705,11 @@
     if (format === "choose") {
       const ch = C.choice(card, item, ctx, r) || C.choice(card, item, ctx, C.rng(C.hash(card.id)));
       if (ch) return { format, rung, options: ch.options, ...(item.kind === "grammar" && card.skill === "s" ? { blank: item.blankAt } : {}) };
-      const typed = lad.findIndex((f, i) => i > rung && f !== "choose");
-      if (typed < 0) return null;
-      rung = typed; format = lad[typed];
+      return null; // too few taught items to choose among: it waits, never skips ahead to typing
     }
     const q = { format, rung };
     // a rule is learned only once each of its special cases has been right
-    if (item.segs && C.CASES[item.id] && rung === lad.length - 1) q.left = C.openCases(item, card, item).length;
+    if (item.segs && (item.avail || C.CASES[item.id]) && rung === lad.length - 1) q.left = C.openCases(item, card, item).length;
     if (item.kind === "grammar") q.blank = item.blankAt;
     if (format === "cued") {
       if (item.frame) { q.blank = item.target; q.left = 0; }
@@ -640,20 +736,42 @@
     const taught = id => id && ctx.taught && ctx.taught.has(id);
     return item.blanks.filter(i => !got.includes(i) && !known(ci[i])).map((i, k) => [i, weak.includes(i) ? -1 : taught(ci[i]) ? 1 : 0, k]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(x => x[0]);
   };
-  /* A card can be asked when its ladder has a typed rung or a Choose question can be built from taught items (§5 rule 3).
+  /* A card can be asked when its own step can be: a typed step always, a Choose step once its choices can be built from
+     taught items (§5 rule 3). Number, form and grammar questions build their own choices.
      ctx: { list, taught: Set of taught item ids } */
-  C.askable = (card, item, ctx) => C.ladder(item, card.skill).some(f => f !== "choose") || !!C.choice(card, item, ctx, C.rng(C.hash(card.id)));
+  C.askable = (card, item, ctx) => C.ladder(item, card.skill)[Math.min(card.rung || 0, C.ladder(item, card.skill).length - 1)] !== "choose" || item.kind === "grammar" || !!item.gen
+    || !!C.choice(card, item, ctx, C.rng(C.hash(card.id)));
+  /* Readiness (learning.md §3, Readiness): why a question must not be asked, or an empty list. run.js checks every question with
+     this just before it is shown, whatever mode planned it. */
+  C.audit = (step, q, item, card, items, has) => {
+    const why = [], own = items[item.id], open = step.place || step.check;
+    if (!own || !C.skillsOf(own).includes(step.card.slice(step.card.lastIndexOf(".") + 1))) why.push("not in use");
+    if (!card && !open) why.push("never taught");
+    if (card && !open && q.rung > card.rung) why.push("step " + q.rung + " asked, step " + card.rung + " reached");
+    if (card && !open && C.held(card, items, has)) why.push("made of untaught parts");
+    if (item.src && C.missing(items[item.src], has, items).length) why.push("sentence has untaught parts");
+    if (item.word && !has(item.word.id)) why.push("untaught word");
+    if (q.format === "choose") {
+      const shown = q.options.map(o => o[0] === "~" ? o.slice(1) : item.segs && o === item.id ? (item.form && step.card.endsWith(".r") ? item.goal : item.readings[0]) : C.optionText(items[o], step.card.slice(step.card.lastIndexOf(".") + 1)));
+      if (q.options.filter(o => o === item.id).length !== 1) why.push("not exactly one right option");
+      if (q.options.length < 2) why.push("nothing to choose between");
+      if (new Set(shown).size !== shown.length) why.push("two options look the same");
+    }
+    return why;
+  };
 
   /* ---------- session plan (§7) ---------- */
   C.DEFAULTS = { retention: 0.9, maxInterval: 365, sessionAnswers: 40, reviewCap: 30, newPerSession: 5, newPerDay: 0, kanaPerSession: 3, kataGate: 0 };
   /* ctx: { list, items, cards, today, now, seed, cfg, audio, placements, R(card) } */
   C.plan = ctx => {
     const r = C.rng(ctx.seed), cfg = { ...C.DEFAULTS, ...(ctx.cfg || {}) }, today = ctx.today;
-    const cards = Object.values(ctx.cards).filter(c => C.inUse(c, ctx.items));
+    const hasT = C.taughtIds(ctx.cards), known = id => hasT.has(id) || fresh.some(f => f.id === id) || !!(ctx.items[id] && ctx.items[id].retired);
+    const fresh = [];
+    const cards = Object.values(ctx.cards).filter(c => C.inUse(c, ctx.items)), ready = c => !C.held(c, ctx.items, id => hasT.has(id) || ctx.items[id].retired);
     const byItem = {}; for (const c of cards) (byItem[c.item] = byItem[c.item] || []).push(c);
     const qctx = { list: ctx.list, taught: new Set(Object.keys(byItem)) };
     const okSkill = c => (c.skill !== "h" || ctx.audio) && C.askable(c, ctx.items[c.item], qctx);
-    const due = cards.filter(c => C.isDue(c, today) && okSkill(c)).sort((a, b) => a.id < b.id ? -1 : 1);
+    const due = cards.filter(c => C.isDue(c, today) && okSkill(c) && ready(c)).sort((a, b) => a.id < b.id ? -1 : 1);
     // one card per item: learning before review, then Say, Read, Hear
     const place = (ctx.placements || []).filter(id => ctx.items[id] && !(byItem[id] && byItem[id].every(c => c.state === "review")));
     const rank = c => (c.state === "review" ? 10 : 0) + "srh".indexOf(c.skill), best = {};
@@ -661,7 +779,10 @@
     const one = Object.values(best).sort((a, b) => a.id < b.id ? -1 : 1);
     const g0 = C.shuffle(one.filter(c => c.state !== "review"), r);
     const g1 = one.filter(c => c.state === "review").map(c => [c, ctx.R(c)]).sort((a, b) => b[1] - a[1] || (a[0].id < b[0].id ? -1 : 1)).map(x => x[0]);
-    const picked = [...g0, ...g1];
+    // a third of the places go to whatever has waited longest, so in a backlog nothing is passed over for ever
+    const waited = [...one].sort((a, b) => { const x = C.dueDay(a), y = C.dueDay(b); return x < y ? -1 : x > y ? 1 : a.id < b.id ? -1 : 1; });
+    const picked = [], add = c => { if (c && !picked.includes(c)) picked.push(c); }, main = [...g0, ...g1];
+    for (let a = 0, b = 0; picked.length < one.length;) { add(waited[b++]); add(main[a++]); add(main[a++]); }
     // modes (§7): mixed, review (no new items), new (no reviews)
     const mode = ctx.mode || "mixed";
     const dueItems = picked.length, reviews = mode === "new" ? [] : picked.slice(0, mode === "review" ? cfg.sessionAnswers : cfg.reviewCap);
@@ -672,22 +793,20 @@
     const learning = new Set(cards.filter(c => c.state === "learning" || c.state === "relearning").map(c => c.item));
     const blocked = new Set();
     for (const id of learning) { const it = ctx.items[id]; if (it.alike) blocked.add("a:" + it.alike); if (it.apart) blocked.add("p:" + it.apart); }
-    const fresh = [];
     const chosenText = () => fresh.filter(i => i.kind !== "kanji").map(i => i.forms[0]).join("");
     const taughtText = Object.keys(byItem).filter(id => ctx.items[id] && ctx.items[id].kind !== "kanji" && !C.isKanaKind(ctx.items[id].kind)).map(id => ctx.items[id].forms[0]).join("");
     const take = it => { if (budget <= 0 || !C.skillsOf(it).length || place.includes(it.id) || byItem[it.id] || fresh.includes(it)) return false;
-      // a phrase's blanked parts that are words in the set are taught first (§7 Introduction order)
-      if (it.kind === "phrase" && it.chunkItem) {
-        const pre = [...new Set(it.blanks.map(i => ctx.items[it.chunkItem[i]]).filter(w => w && C.skillsOf(w).length && !byItem[w.id] && !fresh.includes(w)))];
-        if (pre.length >= budget || !pre.every(take) || budget <= 0) return false;
-      }
-      if (it.kind === "kanji" && !(taughtText + chosenText()).includes(it.jp)) return false;
-      // one new number rule a session: each is a whole table of sounds
+      // at most one number rule and two grammar points a session: each is a rule to take in, not a word
+      if (it.kind === "grammar" && fresh.filter(f => f.kind === "grammar").length >= 2) return false;
+      // everything it is made of comes first; what fits is taught now, and it waits for the rest
+      if (it.needs && !C.missing(it, known, ctx.items).every(take)) return false;
+      if (budget <= 0 || byItem[it.id] || fresh.includes(it)) return false;
+      if (it.form && !ctx.list.some(w => w.kind === "word" && !w.retired && known(w.id) && C.FORMS[it.form].on(w))) return false;
       if (C.CASES[it.id] && fresh.some(f => C.CASES[f.id])) return false;
       // a pattern waits until at least 2 of its nouns are taught
       if (it.frame === "order" && it.nouns.filter(n => byItem[n.id] || fresh.some(f => f.id === n.id)).length < 2) return false;
-      // a grammar point waits until at least 2 taught phrases use it, so its questions have sentences Mark knows
-      if (it.kind === "grammar" && C.grammarUses(it, ctx.list.filter(p => p.kind === "phrase" && (byItem[p.id] || fresh.includes(p)))).length < 2) return false;
+      // a particle waits until a phrase uses it whose other parts are all known, so its questions have sentences he can read
+      if (it.kind === "grammar" && !it.form && !C.grammarUses(it, C.readable(ctx.list.filter(p => p.kind === "phrase"), known, ctx.items, it.id)).length) return false;
       if ((it.alike && blocked.has("a:" + it.alike)) || (it.apart && blocked.has("p:" + it.apart))) return false;
       fresh.push(it); budget--; if (it.alike) blocked.add("a:" + it.alike); if (it.apart) blocked.add("p:" + it.apart); return true; };
     // items queued with a \`next\` rank come first, in that order; the rest by content order (§7 Introduction order)
@@ -696,6 +815,8 @@
     const hira = ctx.list.filter(i => i.kind === "hira");
     const hiraFamiliar = !cfg.kataGate || (hira.length && hira.filter(i => C.level(byItem[i.id] || []) >= 2).length / hira.length >= cfg.kataGate);
     let kana = 0;
+    // first, what phrases taught too early are still owed, so they can come back
+    for (const id of [...new Set(Object.values(ctx.cards).filter(c => ctx.items[c.item] && C.inUse(c, ctx.items) && C.held(c, ctx.items, known)).map(c => c.item))].sort()) for (const n of C.missing(ctx.items[id], known, ctx.items)) take(n);
     for (const it of [...unseen("hira"), ...(hiraFamiliar ? unseen("kata") : [])]) { if (kana >= cfg.kanaPerSession || budget <= 0) break; if (take(it)) kana++; }
     for (const it of [...unseen("word"), ...unseen("phrase"), ...unseen("kanji"), ...unseen("grammar")].sort((a, b) => seq(a) - seq(b) || (a.kind < b.kind ? -1 : 1))) { if (budget <= 0) break; take(it); }
     // steps
@@ -734,12 +855,16 @@
   /* Quick check (§7 Placement): every untaught kana of one script, Read at the top rung, in chart order. */
   C.check = (list, cards, kind, seed = 1) => C.unpattern(list.filter(i => i.kind === kind && !cards[C.cardId(i.id, "r")] && !cards[C.cardId(i.id, "s")]),
     C.rng(seed), [i => i.row, i => i.col]).map(i => ({ t: "ask", card: C.cardId(i.id, "r"), item: i.id, place: true, check: true }));
-  /* Recall drill (§7): typed recall at the top rung for learned cards, weakest first, mixed so no pattern shows. */
-  C.drillable = (cards, items) => Object.values(cards).filter(c => C.inUse(c, items) && c.state !== "suspended" && c.skill !== "h" && C.ladder(items[c.item], c.skill).includes("free"));
+  /* Recall drill (§7): typing practice for cards that have reached a typed step, weakest first, each at its own step, mixed so
+     no pattern shows. A card still at multiple choice isn't ready to be recalled. */
+  C.drillable = (cards, items, today) => { const has = C.taughtIds(cards); return Object.values(cards).filter(c => C.inUse(c, items) && c.state !== "suspended" && c.skill !== "h"
+    && C.ladder(items[c.item], c.skill)[Math.min(c.rung, C.ladder(items[c.item], c.skill).length - 1)] !== "choose"
+    && !(c.state === "learning" && c.since === today) // a step reached today is first asked another day: it has to survive a night
+    && !C.held(c, items, id => has.has(id) || items[id].retired)); };
   C.drill = (cards, items, seed, n, today) => {
     // weakest first, but cards already answered today go last and ties are broken by the seed, so the same few cards don't come up every time
     const weak = C.cardStrength, done = c => today && c.last === today ? 1 : 0, h = c => C.hash(seed + ":" + c.id);
-    const pool = C.drillable(cards, items).sort((a, b) => done(a) - done(b) || weak(a) - weak(b) || h(a) - h(b)).slice(0, n * 2);
+    const pool = C.drillable(cards, items, today).sort((a, b) => done(a) - done(b) || weak(a) - weak(b) || h(a) - h(b)).slice(0, n * 2);
     const used = new Set();
     return C.unpattern(pool, C.rng(seed), [c => items[c.item].topic]).filter(c => !used.has(c.item) && used.add(c.item)).slice(0, n)
       .map(c => ({ t: "ask", card: c.id, item: c.item, drill: true }));
