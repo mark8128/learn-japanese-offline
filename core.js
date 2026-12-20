@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["core.js"] = "f0d410ab0b31";
+(self.LJ_V = self.LJ_V || {})["core.js"] = "fbe3d6f7fefa";
 /* Teaching engine: pure functions implementing docs/learning.md.
    No DOM, no clock reads, no Math.random: every function takes its inputs explicitly. */
 (function (G) {
@@ -49,6 +49,7 @@
   C.skillsOf = item => item.retired || item.numeral ? [] : item.gen || item.frame ? ["s"] : item.pos === "number" ? ["s", "h"] : C.SKILLS[item.kind];
   C.inUse = (card, items) => !!items[card.item] && C.skillsOf(items[card.item]).includes(card.skill);
   C.ladder = (item, skill) => {
+    if (item.gen === "sound") return ["choose", "free"];
     if (item.gen || item.frame) return ["cued", "free"];
     if (item.kind === "grammar") return skill === "s" ? ["choose", "free"] : ["choose"];
     if (skill === "h") return ["choose"];
@@ -85,31 +86,22 @@
   const THO = ["", "せん", "にせん", "さんぜん", "よんせん", "ごせん", "ろくせん", "ななせん", "はっせん", "きゅうせん"];
   const below = n => THO[Math.floor(n / 1000)] + HUN[Math.floor(n / 100) % 10] + (Math.floor(n / 10) % 10 ? U[Math.floor(n / 10) % 10].replace("いち", "") + "じゅう" : "") + U[n % 10];
   C.numKana = n => n >= 10000 ? below(Math.floor(n / 10000)) + "まん" + below(n % 10000) : below(n);
-  /* A number's reading in the groups romaji spaces apart: さんまん ごせん はっぴゃく. */
-  const belowParts = n => [THO[Math.floor(n / 1000)], HUN[Math.floor(n / 100) % 10], Math.floor(n / 10) % 10 ? U[Math.floor(n / 10) % 10].replace("いち", "") + "じゅう" + U[n % 10] : U[n % 10]].filter(Boolean);
-  C.numParts = n => n >= 10000 ? [below(Math.floor(n / 10000)) + "まん", ...belowParts(n % 10000)] : belowParts(n);
   /* Romaji for kana in parts, spaced like the phrase romaji (particles を as o, は as wa), first letter capitalised. */
   C.romajiParts = (parts, cap) => { const r = parts.map((k, i) => k === "を" ? "o" : k === "は" && i > 0 ? "wa" : C.romaji(k)).join(" "); return cap ? r.charAt(0).toUpperCase() + r.slice(1) : r; };
   const belowK = n => [[1000, "千"], [100, "百"], [10, "十"]].reduce((a, [v, k]) => { const d = Math.floor(n / v) % 10; return a + (d ? (d === 1 ? "" : UK[d]) + k : ""); }, "") + UK[n % 10];
   C.numKanji = n => n >= 10000 ? (Math.floor(n / 10000) === 1 ? "一" : belowK(Math.floor(n / 10000))) + "万" + belowK(n % 10000) : belowK(n);
   const comma = n => String(n).replace(/\B(?=(\d{3})+$)/g, ",");
-  const tensK = n => Math.floor(n / 10) ? C.numKana(Math.floor(n / 10) * 10) : "";
-  const FUN = ["", "いっぷん", "にふん", "さんぷん", "よんぷん", "ごふん", "ろっぷん", "ななふん", "はっぷん", "きゅうふん"];
-  C.minKana = n => n % 10 ? tensK(n) + FUN[n % 10] : C.numKana(n).replace(/じゅう$/, "じゅっぷん");
   C.hourKana = h => ({ 4: "よじ", 7: "しちじ", 9: "くじ" })[h] || C.numKana(h) + "じ";
   const TSU = ["", "ひとつ", "ふたつ", "みっつ", "よっつ", "いつつ", "むっつ", "ななつ", "やっつ", "ここのつ", "とお"];
   const NIN = { 1: "ひとり", 2: "ふたり", 4: "よにん" };
-  const yenKana = n => n % 10 === 4 ? C.numKana(n).replace(/よん$/, "よ") + "えん" : C.numKana(n) + "えん";
   // a price-like amount: 2 to 5 digits, usually two significant digits then zeros, sometimes ending in 80 or 98
   const price = r => { const d = C.int(r, 2, 5), n = (C.int(r, 1, 9) * 10 + C.int(r, 0, 9)) * Math.pow(10, d - 2);
     return d >= 3 && r() < 0.25 ? Math.floor(n / 100) * 100 + [80, 98][C.int(r, 0, 1)] : n; };
   /* ---------- sentence patterns (§2, Patterns) ---------- */
-  const SOUND = { 杯: ["はい", { 1: "いっぱい", 3: "さんばい", 6: "ろっぱい", 8: "はっぱい", 10: "じゅっぱい" }], 本: ["ほん", { 1: "いっぽん", 3: "さんぼん", 6: "ろっぽん", 8: "はっぽん", 10: "じゅっぽん" }],
-    個: ["こ", { 1: "いっこ", 6: "ろっこ", 8: "はっこ", 10: "じゅっこ" }], 枚: ["まい", {}] };
   /* A count: n with a counter (つ, 杯, 本, 個, 枚, 人), written as Japan writes it (2杯) or in kanji (二杯), and its reading. */
   C.count = (ctr, n) => {
-    const reading = ctr === "つ" ? TSU[n] : ctr === "人" ? NIN[n] || C.numKana(n) + "にん" : SOUND[ctr][1][n] || C.numKana(n) + SOUND[ctr][0];
-    return { forms: [n + ctr, C.numKanji(n) + ctr], reading, n, ctr };
+    const seg = ctr === "つ" ? null : ctr === "人" ? peopleSeg(n) : CTR[ctr] ? C.countSegs(ctr, n)[0] : regular("g08", n, "まい", "枚")[0];
+    return { forms: [n + ctr, C.numKanji(n) + ctr], reading: seg ? seg.kana : TSU[n], n, ctr, seg };
   };
   /* One question from a pattern: the slots filled from the given nouns (taught, weakest first; one of the first four is
      picked) and a fresh count, with one slot as the cloze target. Any counter the noun takes is right for the count. */
@@ -122,13 +114,13 @@
       const nounJp = noun.jp, countWord = wordFor(c.forms[1]);
       Object.assign(out, { chunks: [nounJp, "を", c.forms[0], "ください"], chunkKana: [noun.readings[0], "を", c.reading, "ください"],
         chunkEn: [noun.en.toLowerCase() === "this" ? "this one" : noun.en, "(object marker)", c.n + " (" + ctr + ")", "please (give me)"],
-        chunkItem: [noun.id, null, countWord ? countWord.id : null, null], blanks: [0, 2], slots: [0, 2], target: [0, 2][C.int(r, 0, 1)], ask: "both",
+        chunkItem: [noun.id, null, countWord ? countWord.id : null, null], blanks: [0, 2], slots: [0, 2], target: [0, 2][C.int(r, 0, 1)], ask: "both", segAt: { 2: c.seg },
         chunkAlts: { 2: [[c.forms[1], c.reading], ...alts.flatMap(x => x.forms.map(f2 => [f2, x.reading]))] },
         en: (noun.jp === "これ" ? "This one" : noun.en) + " ×" + c.n + ", please." });
     } else if (f.frame === "party") {
       const c = C.count("人", C.int(r, 1, 8)), w = wordFor(c.forms[1]);
       Object.assign(out, { chunks: [c.forms[0], "です"], chunkKana: [c.reading, "です"], chunkEn: [c.n === 1 ? "1 person" : c.n + " people", "is"],
-        chunkItem: [w ? w.id : null, null], blanks: [0], slots: [0], target: 0,
+        chunkItem: [w ? w.id : null, null], blanks: [0], slots: [0], target: 0, segAt: { 0: c.seg },
         chunkAlts: { 0: [[c.forms[1], c.reading], ...(c.n === 7 ? c.forms.map(f2 => [f2, "しちにん"]) : [])] },
         en: c.n === 1 ? "Just me (one person)." : "There are " + c.n + " of us." });
     } else throw new Error("unknown pattern " + f.frame);
@@ -150,36 +142,115 @@
     const c = p.chunks[i], next = p.chunks[i + 1] || "";
     return (c === "は" || c === "が") && /^(あります|ありますか|ありません|います|いますか|いません)/.test(next) ? [c === "は" ? "が" : "は"] : [];
   };
-  /* One instance of a generated item: a copy with this question's number. jp is written the way Japan writes it, in digits
-     (3,500円, 4時45分); forms also accept the digits without commas and the kanji numerals. */
-  C.instance = (item, seed) => {
-    const r = C.rng(seed), g = item.gen; let n, unit = "", kana, en, extra = [];
-    const W = (x, u) => [comma(x) + u, x + u, C.numKanji(x) + u];
-    let ro = null;
-    if (g === "yen") { n = price(r); unit = "円"; kana = yenKana(n); en = "¥" + comma(n); const ps = C.numParts(n); if (n % 10 === 4) ps[ps.length - 1] = ps[ps.length - 1].replace(/よん$/, "よ"); ro = C.romajiParts([...ps, "えん"]); }
-    else if (g === "number") { n = [C.int(r, 11, 99), C.int(r, 100, 999), C.int(r, 1000, 9999), C.int(r, 10000, 99999)][C.int(r, 0, 3)]; kana = C.numKana(n); en = comma(n); ro = C.romajiParts(C.numParts(n)); }
-    else if (g === "minutes") { n = C.int(r, 1, 59); unit = "分"; kana = C.minKana(n); en = n + (n === 1 ? " minute" : " minutes");
-      if (/じゅっぷん/.test(kana)) extra.push(kana.replace("じゅっぷん", "じっぷん")); }
-    else if (g === "people") { n = C.int(r, 1, 10); unit = "人"; kana = NIN[n] || C.numKana(n) + "にん"; en = n === 1 ? "1 person" : n + " people"; }
-    else if (g === "things") { n = C.int(r, 1, 9); unit = "つ"; kana = TSU[n]; en = n + (n === 1 ? " thing" : " things") + " (counting objects)"; }
-    else if (g === "platform") { n = C.int(r, 1, 20); unit = "番線"; kana = C.numKana(n) + "ばんせん"; en = "Platform " + n; }
-    else if (g === "tickets") { n = C.int(r, 1, 10); unit = "枚"; kana = C.numKana(n) + "まい"; en = n + (n === 1 ? " ticket" : " tickets") + " (flat things)"; }
-    else if (g === "time") {
-      const h = C.int(r, 1, 12), m = [0, 30, C.int(r, 1, 59)][C.int(r, 0, 2)];
-      const forms = m === 30 ? [h + "時半", C.numKanji(h) + "時半", h + "時30分", C.numKanji(h) + "時三十分"] : m ? [h + "時" + m + "分", C.numKanji(h) + "時" + C.numKanji(m) + "分"] : [h + "時", C.numKanji(h) + "時"];
-      kana = C.hourKana(h) + (m === 30 ? "はん" : m ? C.minKana(m) : "");
-      const readings = [kana, ...(m === 30 ? [C.hourKana(h) + "さんじゅっぷん"] : [])];
-      return finish(item, forms, readings, h + ":" + String(m).padStart(2, "0"), C.romajiParts([C.hourKana(h), ...(m === 30 ? ["はん"] : m ? [C.minKana(m)] : [])]));
-    }
-    else throw new Error("unknown generator " + g);
-    return finish(item, [...new Set(W(n, unit))], [kana, ...extra], en, ro);
+  /* ---------- number patterns (learning.md §2, Numbers) ----------
+     A number is said in segments, and each segment exercises one piece of knowledge (kc): a special case or the plain rule of
+     a pattern item ({ o: item id, k: case }), or a fact with its own word ({ w: word }). Segments are graded one by one, so a
+     miss counts only against the piece that was wrong, whichever question it came up in. */
+  const STEM = { 1: ["いち", "いっ"], 3: ["さん", "さっ"], 4: ["よん", "よっ"], 6: ["ろく", "ろっ"], 8: ["はち", "はっ"], 10: ["じゅう", "じゅっ"] };
+  // counters whose sound changes: plain reading, the first kana's h/p/b or k/g forms, special readings, and the rule they belong to
+  const CTR = {
+    本: { o: "nr1", base: "ほん", on: ["ほ", "ぽ", "ぼ"], at: { 1: "いっぽん", 3: "さんぼん", 6: "ろっぽん", 8: "はっぽん", 10: "じゅっぽん" }, en: n => n + (n === 1 ? " bottle" : " bottles") },
+    杯: { o: "nr1", base: "はい", on: ["は", "ぱ", "ば"], at: { 1: "いっぱい", 3: "さんばい", 6: "ろっぱい", 8: "はっぱい", 10: "じゅっぱい" }, en: n => n + (n === 1 ? " glass" : " glasses") },
+    分: { o: "nr1", base: "ふん", on: ["ふ", "ぷ", "ぶ"], at: { 1: "いっぷん", 3: "さんぷん", 4: "よんぷん", 6: "ろっぷん", 8: "はっぷん", 10: "じゅっぷん" }, en: n => n + (n === 1 ? " minute" : " minutes") },
+    個: { o: "nr2", base: "こ", on: ["こ", "ご"], at: { 1: "いっこ", 6: "ろっこ", 8: "はっこ", 10: "じゅっこ" }, en: n => n + (n === 1 ? " piece" : " pieces") },
+    階: { o: "nr2", base: "かい", on: ["か", "が"], at: { 1: "いっかい", 3: "さんがい", 6: "ろっかい", 8: "はっかい", 10: "じゅっかい" }, alt: { 3: "さんかい" }, en: n => "Floor " + n },
+    回: { o: "nr2", base: "かい", on: ["か", "が"], at: { 1: "いっかい", 6: "ろっかい", 8: "はっかい", 10: "じゅっかい" }, en: n => n + (n === 1 ? " time" : " times") },
   };
-  // shared tail: しち is accepted for a 7 in the ones place (しちにん, じゅうしち), never in 700 or 7,000 (ななひゃく, ななせん) or ななつ
-  const SEVEN = /なな(?!じゅう|ひゃく|せん|まん|つ)/g;
-  const finish = (item, forms, readings, en, ro) => {
-    const more = readings.filter(k => k.match(SEVEN)).map(k => k.replace(SEVEN, "しち"));
-    const all = [...readings, ...more];
-    return { ...item, jp: forms[0], forms, readings: all, romaji: [ro || C.romaji(all[0])], en, meanings: [en.toLowerCase()], inst: true };
+  C.COUNTERS = { nr1: ["本", "杯", "分"], nr2: ["個", "階", "回"] };
+  /* The special cases of each rule; every other number is its plain case. */
+  C.CASES = { nr1: ["1", "3", "6", "8", "10", "4分"], nr2: ["1", "6", "8", "10"], g01: ["300", "600", "800", "3000", "8000", "10000"], g02: ["4"] };
+  const seven = k => /なな(?!じゅう|ひゃく|せん|まん|つ)/.test(k) ? [k.replace(/なな(?!じゅう|ひゃく|せん|まん|つ)/, "しち")] : [];
+  const ju = k => /じゅっ/.test(k) ? [k.replace("じゅっ", "じっ")] : [];
+  /* Wrong ways to say 1 to 10 with a sound-changing counter: each stem with each first sound. */
+  C.soundSlips = (ctr, n) => {
+    const c = CTR[ctr], right = [c.at[n] || U2(n) + c.base, (c.alt || {})[n]], out = [];
+    for (const st of [...(STEM[n] || [U2(n)]), ...(STEM[n] ? [] : [U2(n) + "っ"])]) for (const on of c.on) out.push(st + on + c.base.slice(1));
+    return out.filter(k => !right.includes(k));
+  };
+  const U2 = n => n === 10 ? "じゅう" : U[n];
+  /* Segments for n with a counter. Over 10, the last digit (or the ten) decides the sound: 14分 is じゅう + よんぷん. */
+  C.countSegs = (ctr, n) => {
+    const c = CTR[ctr], u = n % 10 || 10, tens = n - u, pre = u === 10 ? (n > 10 ? U[n / 10] : "") : "";
+    const key = ctr === "分" && u === 4 ? "4分" : c.at[u] && !(c.alt || {})[u] ? String(u) : "plain";
+    const kana = pre + (c.at[u] || U2(u) + c.base), segs = u !== 10 && tens ? [{ kana: (tens === 10 ? "" : U[tens / 10]) + "じゅう", alts: [], soft: [], slips: [], kc: { o: "g01", k: "plain" } }] : [];
+    const slips = C.soundSlips(ctr, u).map(k => pre + k);
+    // 8 with the plain sound (はちほん) is also heard, so it is right, but it doesn't show the sound change is known
+    const soft = u === 8 ? [pre + "はち" + c.base] : [];
+    return [...segs, { kana, alts: [...seven(kana), ...ju(kana), ...(c.alt && c.alt[u] ? [pre + c.alt[u]] : [])], soft, slips: slips.filter(k => !soft.includes(k)), kc: { o: c.o, k: key }, n: u, ctr }];
+  };
+  /* Segments for a plain number: 万, 千, 百, tens and units. */
+  C.numSegs = n => {
+    const out = [], g = (k, kana, slips, more) => out.push({ kana, alts: [], soft: [], slips: slips || [], kc: { o: "g01", k }, ...more });
+    const man = Math.floor(n / 10000), t = Math.floor(n / 1000) % 10, h = Math.floor(n / 100) % 10, d = Math.floor(n / 10) % 10, u = n % 10;
+    if (man) g(man === 1 ? "10000" : "plain", below(man) + "まん", man === 1 ? ["まん"] : []);
+    if (t) g(t === 3 ? "3000" : t === 8 ? "8000" : "plain", THO[t], t === 1 ? ["いちせん"] : t === 3 ? ["さんせん", "さっせん"] : t === 8 ? ["はちせん", "はちぜん", "はっぜん"] : t === 6 ? ["ろっせん"] : [], t === 1 ? { alts: man ? ["いっせん"] : [], slips: man ? ["いちせん"] : ["いちせん", "いっせん"] } : {});
+    if (h) g(h === 3 ? "300" : h === 6 ? "600" : h === 8 ? "800" : "plain", HUN[h], h === 1 ? ["いちひゃく", "いっぴゃく"] : (h === 4 ? [U[h]] : STEM[h] || [U[h]]).flatMap(st => ["ひゃく", "びゃく", "ぴゃく"].map(x => st + x)).filter(k => k !== HUN[h]));
+    if (d) g("plain", (d === 1 ? "" : U[d]) + "じゅう", d === 1 ? ["いちじゅう"] : []);
+    if (u || !out.length) g("plain", n === 0 ? "ゼロ" : U[u], [], { join: !!d, alts: seven(U[u] || "") });
+    return out;
+  };
+  const hourSeg = h => ({ kana: C.hourKana(h), alts: [], soft: [], slips: { 4: ["よんじ", "しじ"], 7: ["ななじ"], 9: ["きゅうじ"] }[h] || [], kc: { 4: 1, 7: 1, 9: 1 }[h] ? { w: C.numKanji(h) + "時" } : { o: "g03", k: "plain" } });
+  const peopleSeg = n => { const kana = NIN[n] || C.numKana(n) + "にん"; return { kana, alts: seven(kana), soft: [], slips: { 1: ["いちにん"], 2: ["ににん"], 4: ["よんにん", "しにん"] }[n] || [], kc: NIN[n] ? { w: C.numKanji(n) + "人" } : { o: "g05", k: "plain" }, n, ctr: "人" }; };
+  const regular = (o, n, unit, ctr) => { const ns = C.numSegs(n), l = ns[ns.length - 1]; return [...ns.slice(0, -1), { ...l, kana: l.kana + unit, alts: l.alts.map(a => a + unit), slips: [], kc: { o, k: "plain" }, ...(ctr && n <= 10 ? { n, ctr } : {}) }]; };
+  /* One random draw of a pattern: what is written, its English and its segments. */
+  const draw = (g, r) => {
+    const W = (x, u) => [comma(x) + u, x + u, C.numKanji(x) + u]; let n;
+    if (g === "sound") return null;
+    if (g === "yen") { n = price(r); const ns = C.numSegs(n), l = ns[ns.length - 1];
+      const segs = n % 10 === 4 ? [...ns.slice(0, -1), { ...l, kana: "よえん", alts: [], slips: ["よんえん", "しえん"], kc: { o: "g02", k: "4" } }] : [...ns, { kana: "えん", alts: [], soft: [], slips: [], kc: { o: "g02", k: "plain" } }];
+      return { forms: W(n, "円"), en: "¥" + comma(n), segs }; }
+    if (g === "number") { n = [C.int(r, 11, 99), C.int(r, 100, 999), C.int(r, 1000, 9999), C.int(r, 10000, 99999)][C.int(r, 0, 3)];
+      if (n > 999 && r() < 0.6) n = Math.round(n / 100) * 100; return { forms: W(n, ""), en: comma(n), segs: C.numSegs(n) }; }
+    if (g === "minutes") { n = C.int(r, 1, 59); return { forms: W(n, "分"), en: CTR.分.en(n), segs: C.countSegs("分", n) }; }
+    if (g === "people") { n = C.int(r, 1, 10); return { forms: W(n, "人"), en: n === 1 ? "1 person" : n + " people", segs: [peopleSeg(n)] }; }
+    if (g === "platform") { n = C.int(r, 1, 20); return { forms: W(n, "番線"), en: "Platform " + n, segs: regular("g07", n, "ばんせん") }; }
+    if (g === "tickets") { n = C.int(r, 1, 10); return { forms: W(n, "枚"), en: n + (n === 1 ? " ticket" : " tickets") + " (flat things)", segs: regular("g08", n, "まい", "枚") }; }
+    if (g === "time") {
+      const h = C.int(r, 1, 12), m = [0, 30, C.int(r, 1, 59)][C.int(r, 0, 2)], K = C.numKanji(h);
+      return { forms: m === 30 ? [h + "時半", K + "時半", h + "時30分", K + "時三十分"] : m ? [h + "時" + m + "分", K + "時" + C.numKanji(m) + "分"] : [h + "時", K + "時"], en: h + ":" + String(m).padStart(2, "0"),
+        segs: [hourSeg(h), ...(m === 30 ? [{ kana: "はん", alts: ["さんじゅっぷん", "さんじっぷん"], soft: [], slips: [], kc: { o: "g03", k: "plain" } }] : m ? C.countSegs("分", m) : [])] };
+    }
+    throw new Error("unknown generator " + g);
+  };
+  const drawSound = (item, r) => {
+    const ctr = C.COUNTERS[item.id][C.int(r, 0, 2)], cs = Object.keys(CTR[ctr].at).map(Number), plain = [2, 3, 4, 5, 7, 9].filter(x => !cs.includes(x));
+    let n = r() < 0.7 ? cs[C.int(r, 0, cs.length - 1)] : plain[C.int(r, 0, plain.length - 1)];
+    if (r() < 0.2) n += 10;
+    return { forms: [n + ctr, C.numKanji(n) + ctr], en: CTR[ctr].en(n), segs: C.countSegs(ctr, n), ctr, n };
+  };
+  /* How much a piece needs practice: a special case missed last time, then one never right, then by past accuracy.
+     Plain cases need little: regular numbers follow from the rule. mem(kc) gives its recent results, undefined when not tracked. */
+  C.need = (kc, mem) => {
+    const m = mem && mem(kc); if (!m) return 0.3;
+    const last = m[m.length - 1], acc = m.length ? m.reduce((a, b) => a + b, 0) / m.length : 0;
+    if (kc.k === "plain") return m.length && last < 1 ? 0.9 : 0.1;
+    return !m.length ? 1.5 : last < 1 ? 2 : 1 - acc + 0.4 / m.length;
+  };
+  /* One question from a number pattern: of a dozen draws, the one whose segments most need practice, or one time in three the
+     first draw, so plain numbers keep turning up among the special ones and no pattern shows in the answers. */
+  C.instance = (item, seed, mem) => {
+    const r = C.rng(seed), one = () => item.gen === "sound" ? drawSound(item, r) : draw(item.gen, r), all = [one()];
+    if (mem && r() >= 0.34) for (let i = 0; i < 12; i++) all.push(one());
+    const score = d => Math.max(...d.segs.map(x => C.need(x.kc, mem))), d = all.reduce((a, b) => score(b) > score(a) ? b : a);
+    const readings = d.segs.reduce((a, g) => a.flatMap(x => [g.kana, ...g.alts, ...(g.soft || [])].map(k => x + k)), [""]);
+    const ro = d.segs.reduce((a, g) => a + (a && !g.join ? " " : "") + C.romaji(g.kana), "");
+    return { ...item, jp: d.forms[0], forms: [...new Set(d.forms)], readings, romaji: [ro], en: d.en, meanings: [d.en.toLowerCase()], segs: d.segs, ctr: d.ctr, n: d.n, inst: true };
+  };
+  /* Special cases of a rule a card hasn't had right yet, apart from those this question asks. */
+  C.openCases = (item, card, inst) => (C.CASES[item.id] || []).filter(k => !(card.cases && (card.cases[k] || []).includes(1)) && !(inst && inst.segs.some(g => g.kc.o === item.id && g.kc.k === k)));
+  C.noteCase = (card, k, res) => { card.cases = { ...(card.cases || {}) }; card.cases[k] = [...(card.cases[k] || []), res === "right" ? 1 : res === "near" ? 0.5 : 0].slice(-5); return card; };
+  /* What went wrong in one segment: the sound change, another counter, another number, or a near miss. */
+  C.segError = (span, g) => {
+    if (!span) return { err: ["missing"], near: false };
+    if (g.slips.includes(span)) return { err: ["sound"], near: false };
+    if (g.ctr) {
+      const said = (c, n) => CTR[c] ? C.countSegs(c, n).map(x => x.kana).join("") : c === "人" ? peopleSeg(n).kana : c === "枚" ? C.numKana(n) + "まい" : "";
+      for (const c of [...Object.keys(CTR), "人", "枚"]) if (c !== g.ctr && said(c, g.n) === span) return { err: ["counter"], near: false, other: c };
+      if (span === TSU[g.n]) return { err: ["counter"], near: false, other: "つ" };
+      for (let n = 1; n <= 10; n++) if (n !== g.n && said(g.ctr, n) === span) return { err: ["number"], near: false, other: String(n) };
+    }
+    const e = C.edits(span, g.kana);
+    return e.dist === 1 && C.len(g.kana) >= 3 && !e.ops.includes("script") ? { err: [...new Set(e.ops)], near: true } : { err: ["other"], near: false };
   };
   C.cardId = (itemId, skill) => itemId + "." + skill;
   C.newCard = (item, skill, today) => ({ id: C.cardId(item.id, skill), item: item.id, kind: item.kind, skill, state: "learning",
@@ -291,6 +362,14 @@
   const TIERS = [{ sig: true, tol: a => Math.max(1, Math.floor(0.2 * C.len(a))), extreme: true },
     { sig: true, tol: a => Math.max(2, Math.floor(0.5 * C.len(a))), extreme: true }, { sig: false, tol: null, extreme: false }];
   C.choice = (card, item, ctx, r) => {
+    // a sound question offers the right reading and ways of getting the sound change wrong; "~" marks an option that is not an item
+    if (item.gen === "sound" && item.segs) {
+      const g = item.segs[item.segs.length - 1], pre = item.segs.slice(0, -1).map(x => x.kana).join("");
+      // one wrong option keeps the number's form and one the counter's, so neither half gives the answer away (§5)
+      const pool = C.shuffle(g.slips, r), tail = k => k.slice(-CTR[g.ctr].base.length), head = k => k.slice(0, -CTR[g.ctr].base.length), got = [];
+      for (const ok of [k => head(k) === head(g.kana), k => tail(k) === tail(g.kana), () => true]) { const k = pool.find(x => !got.includes(x) && ok(x)); if (k) got.push(k); }
+      return { options: C.shuffle([item.id, ...got.map(k => "~" + pre + k)], r) };
+    }
     // a grammar question offers the particle and the ones it is confused with (§2 Grammar)
     if (item.kind === "grammar") {
       const ids = [item.id, ...(item.confuse || []).map(jp => (ctx.list.find(o => o.kind === "grammar" && o.jp === jp) || {}).id).filter(Boolean)];
@@ -382,16 +461,25 @@
     if (C.hasLatin(a)) return { outcome: "keyboard", norm: a };
     const t = C.targets(item, q), forms = t.forms.map(C.norm), reads = t.readings.map(C.norm);
     // a number's written form (3,500円) is accepted, since the keyboard converts the reading to it
+    // a sound rule is about the reading, so it has to be typed in kana
+    if (item.gen === "sound" && !C.isKana(a)) return { outcome: "kana", norm: a };
     if (forms.includes(a)) return { outcome: a === forms[0] ? "exact" : "variant", norm: a, err: [] };
     if (/[0-9]/.test(a)) return { outcome: "digits", norm: a };
     if (q.cue && !C.matchAny(a, forms, reads) && C.matchAny(q.cue + a, forms, reads)) a = q.cue + a;
     const m = C.matchAny(a, forms, reads);
-    if (m) return { outcome: m === 1 && (a === forms[0] || a === reads[0]) ? "exact" : "variant", norm: a, err: [] };
+    if (item.segs && q.blank == null && C.isKana(a)) {
+      const res = C.gradeParts(a, item.segs.map((g, i) => ({ i, form: g.kana, forms: [g.kana], reads: [g.kana, ...g.alts, ...(g.soft || [])], seg: g })));
+      const wrong = res.filter(p => !p.ok);
+      if (m) return { outcome: a === reads[0] ? "exact" : "variant", norm: a, err: [], parts: wrong.length ? undefined : res };
+      return { outcome: wrong.every(p => p.near) && wrong.length < 3 ? "near" : "wrong", norm: a, err: [...new Set(wrong.flatMap(p => p.err))], parts: res, expect: reads[0] };
+    }
+    if (m) { const ps = C.phraseParts(item, q); // every part of a right phrase is right, and is credited so
+      return { outcome: m === 1 && (a === forms[0] || a === reads[0]) ? "exact" : "variant", norm: a, err: [], ...(ps ? { parts: C.gradeParts(a, ps).map(p => ({ ...p, ok: true })) } : {}) }; }
     // a phrase is graded part by part, so feedback names only the parts that were wrong (§4 Parts)
     const parts = C.phraseParts(item, q);
     if (parts) {
       const res = C.gradeParts(a, parts), wrong = res.filter(p => !p.ok);
-      if (!wrong.length) return { outcome: "variant", norm: a, err: [] };
+      if (!wrong.length) return { outcome: "variant", norm: a, err: [], parts: res };
       const near = wrong.every(p => p.near) && wrong.length <= Math.max(1, Math.floor(C.len(reads[0]) / 6));
       return { outcome: near ? "near" : "wrong", norm: a, err: [...new Set(wrong.flatMap(p => p.err))], parts: res, expect: reads[0] };
     }
@@ -499,6 +587,7 @@
   };
   /* What is wrong with one part: missing, another particle (a grammar error), the right kana in the wrong script, or a near miss. */
   C.partError = (span, p) => {
+    if (p.seg) return C.segError(span, p.seg);
     if (!span) return { err: ["missing"], near: false };
     const exp = p.reads[0];
     if (C.isParticle(p.form) && C.isParticle(span)) return { err: ["grammar"], near: false, other: span };
@@ -523,6 +612,8 @@
       rung = typed; format = lad[typed];
     }
     const q = { format, rung };
+    // a rule is learned only once each of its special cases has been right
+    if (item.segs && C.CASES[item.id] && rung === lad.length - 1) q.left = C.openCases(item, card, item).length;
     if (item.kind === "grammar") q.blank = item.blankAt;
     if (format === "cued") {
       if (item.frame) { q.blank = item.target; q.left = 0; }
@@ -587,10 +678,12 @@
     const take = it => { if (budget <= 0 || !C.skillsOf(it).length || place.includes(it.id) || byItem[it.id] || fresh.includes(it)) return false;
       // a phrase's blanked parts that are words in the set are taught first (§7 Introduction order)
       if (it.kind === "phrase" && it.chunkItem) {
-        const pre = [...new Set(it.blanks.map(i => ctx.items[it.chunkItem[i]]).filter(w => w && !byItem[w.id] && !fresh.includes(w)))];
+        const pre = [...new Set(it.blanks.map(i => ctx.items[it.chunkItem[i]]).filter(w => w && C.skillsOf(w).length && !byItem[w.id] && !fresh.includes(w)))];
         if (pre.length >= budget || !pre.every(take) || budget <= 0) return false;
       }
       if (it.kind === "kanji" && !(taughtText + chosenText()).includes(it.jp)) return false;
+      // one new number rule a session: each is a whole table of sounds
+      if (C.CASES[it.id] && fresh.some(f => C.CASES[f.id])) return false;
       // a pattern waits until at least 2 of its nouns are taught
       if (it.frame === "order" && it.nouns.filter(n => byItem[n.id] || fresh.some(f => f.id === n.id)).length < 2) return false;
       // a grammar point waits until at least 2 taught phrases use it, so its questions have sentences Mark knows
@@ -622,6 +715,8 @@
       }
     }
     steps.push(...queue);
+    // a rule holds several special cases, so while some are open it is asked twice in a session, a different number each time
+    for (const c of reviews) if (C.openCases(it(c), c).length > 1) { const at = steps.findIndex(x => x.card === c.id); steps.splice(Math.min(steps.length, at + 8), 0, { t: "ask", card: c.id, extra: true }); }
     for (const l of later) { const at = Math.min(l.at, steps.length); steps.splice(at, 0, l.step); }
     // contrast steps for look-alike sets with both members in review and in play
     const shown = new Set();

@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["ui.js"] = "f0d410ab0b31";
+(self.LJ_V = self.LJ_V || {})["ui.js"] = "fbe3d6f7fefa";
 /* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
 /* A mixed set of files (scripts from two versions) can't run. Online, clear the offline copy once and reload from the
    network; the service worker then installs a whole version. */
@@ -96,6 +96,7 @@ async function boot() {
     // items marked known in the content (Mark said he knows them): enter them into Review once, rated Easy, as a right placement is
     for (const it of S.list) if (it.known && !cardsOf(it.id).length) for (const sk of Core.skillsOf(it)) {
       const c = Core.place(it, sk, true, today(), nowIso(), window.makeScheduler(window.FSRS, Core, S.cfg), "Easy"); S.cards[c.id] = c; save("cards/" + c.id, c); }
+    for (const it of S.list) { const c = it.gen && S.cards[it.id + ".s"]; if (c && !c.cases) c.cases = seedCases(it.id); }
     // cards from before strength counted recent attempts: rebuild them once from this phone's session logs
     const old = Object.values(S.cards).filter(c => !c.recent);
     if (old.length) {
@@ -276,7 +277,7 @@ function results() {
   const raw = S.find.trim(), q = plain(raw);
   if (!q) {
     if (Core.isKanaKind(S.tab)) return chart(S.tab);
-    const its = ofKind(S.tab), rank = t => { const i = Object.keys(TOPIC).indexOf(t); return i < 0 ? 99 : i; }, topics = [...new Set(its.map(i => i.topic))].sort((a, b) => rank(a) - rank(b));
+    const its = ofKind(S.tab).filter(i => !i.retired), rank = t => { const i = Object.keys(TOPIC).indexOf(t); return i < 0 ? 99 : i; }, topics = [...new Set(its.map(i => i.topic))].sort((a, b) => rank(a) - rank(b));
     return its.length ? topics.map(tp => `<h2 class="grp ${S.tab}">${esc(TOPIC[tp] || tp)}</h2>${its.filter(i => i.topic === tp).map(row).join("")}`).join("") : `<div class="none mute">No ${KIND[S.tab][0].toLowerCase()} yet.</div>`;
   }
   const hit = S.list.map(i => {
@@ -314,15 +315,15 @@ function itemSheet(it) {
   return `<div class="shead">${l ? `<button class="ib" data-a="step" data-v="-1" aria-label="Previous" ${n ? "" : "disabled"}>${I.prev}</button><button class="ib" data-a="step" data-v="1" aria-label="Next" ${n < l.length - 1 ? "" : "disabled"}>${I.next}</button>` : '<span class="ib"></span>'}<h2 class="hue" style="flex:1;text-align:center;${l ? "padding-right:44px" : ""}">${esc(KIND[it.kind][0].replace(/s$/, ""))}</h2><button class="ib" data-a="close" aria-label="Close">${I.x}</button></div>
   ${it.kind === "grammar" ? `<div class="face grammar">${grammarCard(it)}</div>` : `<div class="face">${faceRuby(it)}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) && !hasRuby(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(meaning(it))}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>`}
   ${isKanji(it) ? examples(it) : ""}
-  ${it.gen ? (() => { const ex = [1, 2, 3].map(k => Core.instance(it, Core.hash(it.id + k))); return `<div class="sect"><h3>How it works</h3><p class="sm" lang="ja">${esc(it.hint)}</p><dl class="parts" style="margin-top:8px">${ex.map(e => `<div><dt lang="ja">${esc(e.jp)}<small>${esc(e.readings[0])}</small></dt><dd>${esc(e.en)}</dd></div>`).join("")}</dl><p class="sm mute" style="margin-top:8px">Each question uses a new number.</p></div>`; })() : ""}
+  ${isRule(it) ? `<div class="sect"><h3>How it works</h3><p class="sm rule" lang="ja">${esc(it.hint)}</p>${soundTable(it)}<p class="sm mute" style="margin-top:8px">Coloured sounds change. Underlined: you had it right last time.</p></div>` : it.gen && !it.retired ? (() => { const ex = [1, 2, 3].map(k => Core.instance(it, Core.hash(it.id + k))); return `<div class="sect"><h3>How it works</h3><p class="sm" lang="ja">${esc(it.hint)}</p><dl class="parts" style="margin-top:8px">${ex.map(e => `<div><dt lang="ja">${esc(e.jp)}<small>${esc(e.readings[0])}</small></dt><dd>${esc(e.en)}</dd></div>`).join("")}</dl><p class="sm mute" style="margin-top:8px">Each question uses a new number.</p></div>`; })() : ""}
   ${it.frame ? (() => { const wf = jp => S.list.find(o => o.kind === "word" && o.jp === jp), ex = [1, 2, 3].map(k => Core.frameInstance(it, Core.hash(it.id + k), frameNouns(it), wf));
     return `<div class="sect"><h3>How it works</h3><p class="sm" lang="ja">${esc(it.hint)}</p><dl class="parts" style="margin-top:8px">${ex.map(e => `<div><dt lang="ja">${esc(e.jp)}<small>${esc(e.readings[0])}</small></dt><dd>${esc(e.en)}</dd></div>`).join("")}</dl><p class="sm mute" style="margin-top:8px">Each question picks a thing you've learned and a new count; the thing and the count are tracked as their own words.</p></div>`; })() : ""}
   ${it.kind === "phrase" && it.chunkEn && !it.frame ? `<div class="sect"><h3>Word by word</h3>${parts(it)}${it.hint ? `<p class="sm mute" style="margin-top:8px" lang="ja">${esc(it.hint)}</p>` : ""}</div>` : ""}
   ${mates.length ? `<div class="sect"><h3>Easily confused with</h3><div class="chips">${mates.map(o => chip(o, o.romaji[0])).join("")}</div>${it.alikeNote ? `<p class="sm" style="margin-top:8px" lang="ja">${esc(it.alikeNote)}</p>` : ""}</div>` : ""}
   ${other ? `<div class="sect"><h3>Same sound in ${KIND[other.kind][0].toLowerCase()}</h3><div class="chips">${chip(other, other.romaji[0])}</div></div>` : ""}
-  <div class="sect"><h3>How well you know it</h3><div class="lvl"><b>${Core.LEVELS[lv]}</b>${bar(strengthOf(it.id))}</div><div class="skills">${skills}</div>
+  ${it.retired ? `<div class="sect"><h3>Practised as part of</h3><div class="chips">${it.partOf && S.items[it.partOf] ? `<button class="chip" data-a="swap" data-v="${esc(it.partOf)}"><span>${esc(S.items[it.partOf].en)}</span></button>` : `<p class="sm">ひとつ to ここのつ, each as its own word.</p>`}</div></div>` : `<div class="sect"><h3>How well you know it</h3><div class="lvl"><b>${Core.LEVELS[lv]}</b>${bar(strengthOf(it.id))}</div><div class="skills">${skills}</div>
   ${allReview ? "" : placed ? `<p class="sm mute" style="margin-top:12px">A quick check is queued for your next session.</p><button class="linkish" data-a="unplace">Cancel the check</button>`
-    : `<button class="btn alt" style="margin-top:12px" data-a="place">I know this</button><p class="sm mute" style="margin-top:6px">Your next session checks it once instead of teaching it.</p>`}</div>
+    : `<button class="btn alt" style="margin-top:12px" data-a="place">I know this</button><p class="sm mute" style="margin-top:6px">Your next session checks it once instead of teaching it.</p>`}</div>`}
   ${it.kind === "phrase" ? `<button class="btn" data-a="full">Show full screen</button>` : ""}`;
 }
 
@@ -372,6 +373,11 @@ function startSession() {
   openQuiz();
 }
 function openQuiz() { advanceSkips(); if (location.hash === "#quiz") route(); else go("quiz"); }
+/* Recent results for one piece of a number (learning.md §2, Numbers): a fact's word, or a case of a rule's card. */
+const caseMem = kc => { if (kc.w) { const w = S.list.find(o => o.kind === "word" && o.jp === kc.w), c = w && S.cards[Core.cardId(w.id, "s")]; return c && (c.recent || []); }
+  const c = S.cards[Core.cardId(kc.o, "s")]; return c && ((c.cases || {})[kc.k] || []); };
+/* Answers to words a rule has absorbed (三本, 六百) start its cases off, so nothing already shown has to be shown again. */
+const seedCases = id => { const m = {}; for (const w of S.list) if (w.partOf === id && w.was) { const c = S.cards[Core.cardId(w.id, "s")]; if (c && c.recent && c.recent.length) m[w.was] = [...(m[w.was] || []), ...c.recent].slice(-5); } return m; };
 const frameNouns = f => { const all = (f.nouns || []).map(n => ({ ...S.items[n.id], counters: n.counters })).filter(n => n.id);
   const taught = all.filter(n => cardsOf(n.id).length); return (taught.length ? taught : all).sort((a, b) => strengthOf(a.id) - strengthOf(b.id)); };
 const knownPhrases = () => S.list.filter(p => p.kind === "phrase" && cardsOf(p.id).length);
@@ -380,7 +386,7 @@ const stepItem = s => {
   const it = S.items[s.item || (S.cards[s.card] && S.cards[s.card].item) || (s.card ? s.card.slice(0, s.card.lastIndexOf(".")) : "")];
   // a generated number item gets this step's own number, fixed by the session seed and the step's place (learning.md §2, Numbers)
   const seed = () => Core.hash((S.quiz ? S.quiz.id : "") + ":" + (S.quiz ? S.quiz.steps.indexOf(s) : 0) + ":" + (s.card || s.item));
-  if (it && it.gen && S.quiz) s.inst = Core.instance(it, seed());
+  if (it && it.gen && S.quiz) s.inst = Core.instance(it, seed(), caseMem);
   // a pattern fills its slots from taught words, weakest first (learning.md §2, Patterns)
   if (it && it.frame && S.quiz) s.inst = Core.frameInstance(it, seed(), frameNouns(it), jp => S.list.find(o => o.kind === "word" && o.jp === jp));
   // a grammar question uses a sentence Mark has been taught (learning.md §2, Grammar)
@@ -412,7 +418,7 @@ function finishRun() {
 }
 function teachItem(it) {
   const t = today();
-  for (const s of Core.skillsOf(it)) { const id = Core.cardId(it.id, s); if (!S.cards[id]) { S.cards[id] = Core.newCard(it, s, t); save("cards/" + id, S.cards[id]); } }
+  for (const s of Core.skillsOf(it)) { const id = Core.cardId(it.id, s); if (!S.cards[id]) { S.cards[id] = Core.newCard(it, s, t); if (it.gen) S.cards[id].cases = seedCases(it.id); save("cards/" + id, S.cards[id]); } }
 }
 function snapshot(c) { return c ? { state: c.state, rung: c.rung, S: c.fsrs ? +c.fsrs.stability.toFixed(3) : null, D: c.fsrs ? +c.fsrs.difficulty.toFixed(3) : null } : null; }
 /* Record an answer: update the card by the ladder and FSRS, log it, requeue misses. */
@@ -421,6 +427,30 @@ function snapshot(c) { return c ? { state: c.state, rung: c.rung, S: c.fsrs ? +c
 function frameRes(it, parts) {
   const own = parts.filter(p => !(it.slots || []).includes(p.i)), bad = own.filter(p => !p.ok);
   return !bad.length ? "right" : bad.every(p => p.near) ? "near" : "wrong";
+}
+/* A number pattern's own result: a sound change that belongs to another rule (はっぷん in a clock time) is that rule's miss. */
+function ownRes(it, parts, res) {
+  if (!parts) return res; if (it.frame) return frameRes(it, parts); if (!it.segs) return res;
+  const bad = parts.filter(p => !p.ok && !(p.err[0] === "sound" && it.segs[p.i].kc.o !== it.id));
+  return !bad.length ? "right" : bad.every(p => p.near) ? "near" : "wrong";
+}
+/* Credit each piece of a number to the rule or fact it belongs to, wherever it came up: a number question, an order, a time.
+   はちほん for はっぽん is right but shows nothing about the sound change, so it isn't credited. */
+function creditCases(it, step, extra, res, t, now, own) {
+  const seen = [];
+  if (it.segs && extra.parts) for (const p of extra.parts) { if (!(it.segs[p.i].soft || []).includes(p.typed)) seen.push([it.segs[p.i].kc, p]); }
+  else if (it.segs && (step.q.format === "choose" || extra.typed === null)) seen.push([it.segs[it.segs.length - 1].kc, { ok: res === "right", err: ["sound"] }]);
+  else if (it.segAt) for (const p of extra.parts || (step.q.blank != null ? [{ i: step.q.blank, ok: res === "right", typed: extra.norm, err: [] }] : [])) {
+    const g = it.segAt[p.i]; if (g && (p.ok ? [g.kana, ...g.alts].includes(p.typed) : g.slips.includes(p.typed))) seen.push([g.kc, { ...p, err: p.ok ? [] : ["sound"] }]); }
+  for (const [kc, p] of seen) {
+    if (!p.ok && kc.k !== "plain" && ["counter", "number"].includes((p.err || [])[0])) continue;
+    const r = p.ok ? "right" : p.near ? "near" : "wrong", w = kc.w && S.list.find(o => o.kind === "word" && o.jp === kc.w), id = kc.w ? w && w.id : kc.o;
+    const mine = own && own.id === id + ".s", c = mine ? own : S.cards[Core.cardId(id, "s")]; if (!c) continue;
+    const nc = !mine && kc.k !== "plain" && c.state === "review" && Core.isDue(c, t) ? Core.apply(c, S.items[id], r, t, now, S.F).card : mine ? c : JSON.parse(JSON.stringify(c));
+    if (!kc.w) Core.noteCase(nc, kc.k, r);
+    if (!mine && (kc.w || kc.k !== "plain")) Core.noteRecent(nc, r);
+    S.cards[nc.id] = nc; save("cards/" + nc.id, nc);
+  }
 }
 function creditParts(it, parts, t, now) {
   for (const p of parts) {
@@ -444,14 +474,15 @@ function record(step, outcome, extra) {
       if (!q.steps.some((s, i) => i > q.n && s.t === "teach" && s.item === it.id) && !before) q.steps.splice(q.n + 1, 0, { t: "teach", item: it.id }); }
     if (S.placements.has(it.id)) { S.placements.delete(it.id); S.db.doc("placements/" + it.id).delete().catch(() => { }); }
   } else if (step.drill && before && step.q.rung > before.rung) out = { card: JSON.parse(JSON.stringify(before)), rated: false, rating: null, move: null };
-  else out = Core.apply(before || Core.newCard(it, skill, t), it, it.frame && extra.parts ? frameRes(it, extra.parts) : res, t, now, S.F, step.q, extra.norm);
+  else out = Core.apply(before || Core.newCard(it, skill, t), it, ownRes(it, extra.parts, res), t, now, S.F, step.q, extra.norm);
   const card = out.card;
   // every first attempt at a step counts toward strength, rated or not; a retry after a miss doesn't
-  if (card && !step.retry) Core.noteRecent(card, it.frame && extra.parts ? frameRes(it, extra.parts) : res);
+  if (card && !step.retry) Core.noteRecent(card, ownRes(it, extra.parts, res));
   // each word in a phrase is credited on its own: a due word counts as reviewed, and every word's strength notes the result
   if (!step.retry && it.chunkItem) creditParts(it, extra.parts || (step.q.blank != null ? [{ i: step.q.blank, ok: res === "right", near: res === "near" }] : []), t, now);
+  if (!step.retry) creditCases(it, step, extra, res, t, now, card);
   // each particle in a typed phrase also counts toward that grammar point's strength, right or wrong on its own (§4 Parts)
-  if (extra.parts && !step.retry) for (const p of extra.parts) {
+  if (extra.parts && it.chunks && !step.retry) for (const p of extra.parts) {
     const g = Core.isParticle(it.chunks[p.i]) && grammarOf(it.chunks[p.i]), gc = g && S.cards[Core.cardId(g.id, "s")];
     if (gc) { Core.noteRecent(gc, p.ok ? "right" : p.near ? "near" : "wrong"); save("cards/" + gc.id, gc); }
   }
@@ -490,6 +521,7 @@ const segs = q => q.steps.map((s, i) => `<i class="${s.res ? (s.res.res === "rig
 const label = (it, skill, fmt) => {
   const k = Core.isKanaKind(it.kind), nm = SINGULAR[it.kind];
   if (skill === "h") return "What did you hear?";
+  if (it.gen === "sound") return fmt === "choose" ? "How is this said?" : "Type how it's said, in kana";
   if (it.kind === "grammar") return skill === "r" ? `What does ${it.jp} mark here?` : fmt === "choose" ? "Which particle goes in the gap?" : "Type the particle";
   if (isKanji(it)) return fmt === "free" ? "Type the reading" : "How do you read this?";
   if (k) return skill === "r" ? (fmt === "free" ? "Type the sound in letters" : "What sound is this?") : `Which ${nm} is this sound?`;
@@ -503,6 +535,7 @@ function promptHtml(it, skill, q, done) {
   if (it.kind === "grammar" && it.chunks) return `<div class="big">${esc(it.en)}</div>${sentence(it, skill === "r" || done ? "mark" : "gap")}`;
   if (skill === "r") return face(it.jp) + (reading(it) ? `<p class="rd" lang="ja">${esc(reading(it))}</p>` : "");
   if (k) return `<div class="big m">${esc(it.romaji[0])}</div>`;
+  if (it.gen === "sound") return `${face(it.jp)}<p class="mute">${esc(it.en)}</p>`;
   let h = `<div class="big">${esc(it.en)}</div>`;
   if (q.format === "cued") {
     if (q.blank != null) h += `<p class="frame" lang="ja">${it.chunks.map((c, i) => i !== q.blank ? esc(c) : done ? `<b style="color:var(--h)">${esc(c)}</b>` : '<span class="gap" aria-label="blank"></span>').join("")}</p>`;
@@ -511,6 +544,7 @@ function promptHtml(it, skill, q, done) {
   return h;
 }
 const optLabel = (o, skill) => {
+  if (typeof o === "string") return `<span lang="ja">${esc(o)}</span>`;
   const t = Core.optionText(o, skill);
   if (skill === "s" && !Core.isKanaKind(o.kind) && Core.hasKanji(t)) return `<span><span lang="ja">${esc(t)}</span><small lang="ja">${esc(Core.stripEnd(o.readings[0]))}</small></span>`;
   return `<span ${skill === "s" || isKanji(o) ? 'lang="ja"' : ""}>${esc(t)}</span>`;
@@ -518,6 +552,7 @@ const optLabel = (o, skill) => {
 /* A wrong phrase, part by part (learning.md §4 Parts): the sentence with the wrong parts marked, then one line per wrong
    part saying what was typed and why it is wrong. Rules appear only for the part they are about. */
 function partsView(it, parts) {
+  if (it.segs) return numbersView(it, parts);
   const bad = parts.filter(p => !p.ok), n = it.chunks.length;
   const why = p => {
     const e = p.err[0], ch = it.chunks[p.i], en = it.chunkEn ? it.chunkEn[p.i] : "";
@@ -531,6 +566,44 @@ function partsView(it, parts) {
   return `<p class="frame sm" lang="ja">${it.chunks.map((c, i) => { const p = parts[i]; return p.ok ? esc(c) : `<b class="${p.near ? "pnear" : "pbad"}">${esc(c)}</b>`; }).join("")}</p>
     <ul class="pwhy">${bad.map(p => `<li><b lang="ja" class="${p.near ? "pnear" : "pbad"}">${esc(it.chunks[p.i])}</b> ${p.typed ? `<span class="mute">not</span> <span lang="ja">${esc(p.typed)}</span>` : ""} <span class="w mute" lang="ja">${esc(why(p))}</span></li>`).join("")}</ul>`;
 }
+/* Why a piece of a number changes sound, or that it doesn't (learning.md §2, Numbers). */
+function soundWhy(g) {
+  const k = g.kc.k, b = { 1: "いち", 6: "ろく", 8: "はち", 10: "じゅう" };
+  if (g.kc.w || k === "4") return "A one-off: learn it as it is.";
+  if (g.ctr && b[k]) return `${k}, ${esc(b[k])}, squeezes to a small っ${g.kc.o === "nr1" ? ", and h turns to p" : ""}. 1, 6, 8 and 10 all do this.`;
+  if (k === "3") return g.ctr === "分" ? "After さん, 分 turns to ぷん. 本 and 杯 turn to b." : "After さん, h turns to b.";
+  if (k === "4分") return "分 turns to ぷん after さん and よん.";
+  if (k === "300") return "After さん, ひゃく turns to びゃく, like さんぼん."; if (k === "3000") return "After さん, せん turns to ぜん.";
+  if (k === "600" || k === "800") return "6 and 8 squeeze to a small っ, and ひゃく turns to ぴゃく, like ろっぽん and はっぽん."; if (k === "8000") return "8 squeezes to a small っ: はっせん.";
+  if (k === "10000") return "10,000 does take いち, unlike 100 and 1,000.";
+  return g.ctr === "人" || !g.ctr ? "No sound change here." : `No change here: only 1, 6, 8, 10${g.kc.o === "nr1" ? " and 3" : ""} change${g.ctr === "分" ? ", and 4 for 分" : ""}.`;
+}
+/* はちほん is heard, so it is right; the usual はっぽん is pointed out. */
+function softNote(it, r) {
+  const g = r.res === "right" && it.segs && it.segs.find(x => (x.soft || []).some(k => String(r.norm || "").endsWith(k))); if (!g) return "";
+  return `<p class="sm tip" lang="ja">${esc(g.soft[0])} is heard too, but ${esc(g.kana)} is usual.</p>`;
+}
+/* A wrong number, piece by piece: the reading with the wrong pieces marked, and why for each. */
+function numbersView(it, parts) {
+  const UNIT = { 本: "bottles and long things", 杯: "glasses and bowls", 分: "minutes", 個: "small items", 階: "floors", 回: "times", 人: "people", 枚: "flat things", つ: "things in general" };
+  const why = (p, g) => p.err[0] === "counter" ? `${p.typed} counts ${UNIT[p.other]} (${p.other}); this is ${g.ctr}, for ${UNIT[g.ctr]}.` : p.err[0] === "number" ? `That is ${p.other}${g.ctr}.`
+    : p.err[0] === "sound" ? soundWhy(g) : p.err[0] === "missing" ? "Missing." : p.near ? p.err.map(x => RULE[x] || x).join(" · ") : "";
+  const cls = p => p.near ? "pnear" : "pbad";
+  return `<p class="frame sm" lang="ja">${parts.map(p => p.ok ? esc(p.part) : `<b class="${cls(p)}">${esc(p.part)}</b>`).join("")}</p>
+    <ul class="pwhy">${parts.filter(p => !p.ok).map(p => `<li><b lang="ja" class="${cls(p)}">${esc(p.part)}</b> ${p.typed ? `<span class="mute">not</span> <span lang="ja">${esc(p.typed)}</span>` : ""} <span class="w mute" lang="ja">${why(p, it.segs[p.i])}</span></li>`).join("")}</ul>`;
+}
+/* A rule's whole table on one screen: what changes stands out in the kind colour, underlined once Mark has had it right the last
+   time it came up. */
+function soundTable(it) {
+  const card = S.cards[it.id + ".s"], cases = (card && card.cases) || (card ? {} : seedCases(it.id)), got = k => { const m = cases[k] || []; return m[m.length - 1] === 1; };
+  const cell = (kana, k) => k === "plain" ? `<td>${esc(kana)}</td>` : `<td class="alt${got(k) ? " got" : ""}">${esc(kana)}${got(k) ? "<span hidden> (right last time)</span>" : ""}</td>`;
+  const last = segs => segs[segs.length - 1];
+  const [heads, rows] = it.id === "g01"
+    ? [["10", "100", "1,000"], [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => [n, [10, 100, 1000].map(u => { const g = Core.numSegs(n * u)[0]; return cell(g.kana, g.kc.k); })])]
+    : [Core.COUNTERS[it.id], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => [n, Core.COUNTERS[it.id].map(c => { const g = last(Core.countSegs(c, n)); return cell(g.kana, g.kc.k); })])];
+  return `<table class="snd"><thead><tr><th></th>${heads.map(h => `<th lang="ja">${it.id === "g01" ? "×" : ""}${h}</th>`).join("")}</tr></thead><tbody lang="ja">${rows.map(([n, c]) => `<tr><th>${n}</th>${c.join("")}</tr>`).join("")}</tbody></table>`;
+}
+const isRule = it => it.gen === "sound" || it.gen === "number";
 /* A grammar point explained (learning.md §2, Grammar): the particle, what it marks, the rule, how to tell it from the particle
    it is most confused with, and examples from phrases Mark has been taught, the particle marked. */
 function grammarCard(g) {
@@ -544,6 +617,7 @@ function grammarCard(g) {
 const sentence = (it, how) => `<p class="frame" lang="ja">${it.chunks.map((c, i) => i !== it.blankAt ? esc(c) : how === "gap" ? '<span class="gap" aria-label="blank"></span>' : `<b style="color:var(--h)">${esc(c)}</b>`).join("")}</p>`;
 const grammarOf = jp => S.list.find(o => o.kind === "grammar" && o.jp === jp);
 function answerLine(it) {
+  if (it.gen === "sound" && it.segs) return `<p style="font-size:22px;font-weight:600" lang="ja">${it.segs.map((g, i) => i === it.segs.length - 1 && g.kc.k !== "plain" ? `<b style="color:var(--h)">${esc(g.kana)}</b>` : esc(g.kana)).join("")}</p><p>${esc(it.romaji[0])}</p><p class="sm mute tip" lang="ja">${soundWhy(it.segs[it.segs.length - 1])}</p>`;
   if (it.kind === "grammar") return `<p class="sm" lang="ja"><b style="color:var(--h)">${esc(it.jp)}</b> (${esc(it.romaji[0])}) marks ${esc(it.role || it.en)}.</p><p class="sm mute tip" lang="ja">${esc(it.contrast)}</p>`;
   if (isKanji(it)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is read <span lang="ja">${esc(it.readings.join("・"))}</span></p><p>${esc(it.en)}</p>`;
   if (Core.isKanaKind(it.kind)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is “${esc(it.romaji[0])}”</p>`;
@@ -577,6 +651,10 @@ function quizView() {
     const base = S.items[it.id];
     return top + `<div class="qmid grammar"><div class="stage"><h1 tabindex="-1">New grammar point</h1>${grammarCard(base)}</div></div><div class="slot"><button class="btn" data-a="taught">Got it</button></div>`;
   }
+  if (s.t === "teach" && isRule(it)) {
+    const base = S.items[it.id];
+    return top + `<div class="qmid word"><div class="stage"><h1 tabindex="-1">New pattern</h1><p style="font-size:22px;font-weight:600">${esc(base.en)}</p><p class="tip sm rule" lang="ja">${esc(base.hint)}</p>${soundTable(base)}</div></div><div class="slot"><button class="btn" data-a="taught">Got it</button></div>`;
+  }
   if (s.t === "teach") {
     const k = Core.isKanaKind(it.kind), mate = it.alike && S.list.find(o => o.alike === it.alike && o.id !== it.id && cardsOf(o.id).length);
     return top + `<div class="qmid ${it.kind}"><div class="stage"><h1 tabindex="-1">New ${SINGULAR[it.kind]}</h1>${face(display(it))}
@@ -602,7 +680,7 @@ function quizView() {
       tip = answerLine(it) + (p ? `<p class="mute tip">${it.alike && p.alike === it.alike && it.alikeNote ? `<span lang="ja">${esc(it.alikeNote)}</span>` : whatItIs(p)}</p>` : "") + hearBtn(it);
     }
     stage += `<div role="status">${tip}</div>`;
-    body = `<div class="opts ${kanaOpts ? "two" : ""}">${qq.options.map((id, i) => { const o = S.items[id], c = done ? (id === it.id ? "good" : id === s.res.pick ? "miss" : "") : "";
+    body = `<div class="opts ${kanaOpts ? "two" : ""}">${qq.options.map((id, i) => { const o = id[0] === "~" ? id.slice(1) : it.segs && id === it.id ? it.readings[0] : S.items[id], c = done ? (id === it.id ? "good" : id === s.res.pick ? "miss" : "") : "";
       return `<button class="opt ${c}" data-a="pick" data-v="${esc(id)}" ${done ? "disabled" : ""} aria-keyshortcuts="${i + 1}">${optLabel(o, skill)}${c ? (c === "good" ? I.ok : I.x) + `<span hidden>${c === "good" ? "right" : "your pick"}</span>` : ""}</button>`; }).join("")}</div>`;
     slot = !done ? `<button class="btn alt" data-a="pick" data-v="">Show me</button>`
       : s.res.pick && s.res.pick !== it.id ? `<div class="pair"><button class="btn alt" data-a="undo">Undo tap</button><button class="btn" data-a="next">Continue</button></div>` : `<button class="btn" data-a="next">Continue</button>`;
@@ -617,7 +695,7 @@ function quizView() {
         ${r.res === "near" && !r.parts && r.err && r.err.length ? `<p class="sm" style="color:var(--near)">${r.err.map(e => esc(RULE[e] || e)).join(" · ")}</p>` : ""}
         ${r.reason ? `<p class="sm mute tip">${esc(r.reason)}</p>` : ""}
         ${r.other ? `<p class="mute tip">${whatItIs(S.items[r.other])}</p>` : ""}
-        ${r.res !== "right" && r.parts ? `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<p>${esc(it.romaji[0])} · ${esc(it.en)}</p>` : answerLine(it)}${hearBtn(it)}</div>`;
+        ${softNote(it, r)}${r.res !== "right" && r.parts ? `${reading(it) && !it.segs ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<p>${esc(it.romaji[0])} · ${esc(it.en)}</p>` : answerLine(it)}${hearBtn(it)}</div>`;
     }
     /* one field for asking and feedback, so the keyboard stays up (design.md, Typing) */
     const val = done ? (s.res.typed || "") : (s.draft || "");
@@ -652,6 +730,7 @@ async function check(raw) {
   let g = Core.grade(it, S.cards[s.card] || {}, s.q, raw, { list: S.list });
   if (g.outcome === "empty") return;
   if (g.outcome === "keyboard") { s.hint = "Switch to the Japanese keyboard, then type it again."; s.draft = raw; repaintQuiz("#ans"); return; }
+  if (g.outcome === "kana") { s.hint = "Type it in kana, so the sound shows."; s.draft = raw; repaintQuiz("#ans"); return; }
   if (g.outcome === "digits") { s.hint = "Type the reading in kana, not digits."; s.draft = raw; repaintQuiz("#ans"); return; }
   s.hint = "";
   if (g.outcome === "unlisted") g = { ...g, outcome: "near", err: ["unlisted"] };
@@ -759,7 +838,7 @@ const A = {
   next() { toNext(); },
   pick(v) { const q = S.quiz, s = q.steps[q.n], it = stepItem(s); if (s.res) return;
     const outcome = v === "" ? "shown" : v === it.id ? "exact" : "wrong";
-    record(s, outcome, { pick: v || null, other: v && v !== it.id ? v : null }); repaintQuiz("[data-a=next]"); },
+    record(s, outcome, { pick: v || null, other: v && v !== it.id && v[0] !== "~" ? v : null }); repaintQuiz("[data-a=next]"); },
   showme() { const s = S.quiz.steps[S.quiz.n]; if (s.res) return; record(s, "shown", { typed: null }); repaintQuiz(); },
   undo() { undo(); repaintQuiz(".opt:not([disabled])"); },
   report() { const q = S.quiz, s = q.steps[q.n]; s.res.reported = true; const a = q.doc.answers[s.res.ansIndex]; if (a) { a.report = true; save("sessions/" + q.id, q.doc); } repaintQuiz(); },

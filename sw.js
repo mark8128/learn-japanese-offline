@@ -1,5 +1,5 @@
 /* Keeps every file of the app on the device so it runs offline. The build fills in VERSION and FILES. */
-const VERSION = "f0d410ab0b31", FILES = ["./","core.js","fonts/f1.woff2","fonts/f10.woff2","fonts/f2.woff2","fonts/f3.woff2","fonts/f4.woff2","fonts/f5.woff2","fonts/f6.woff2","fonts/f7.woff2","fonts/f8.woff2","fonts/f9.woff2","fonts/fonts.css","icon-180.png","icon-192.png","icon-512.png","manifest.webmanifest","sched.js","store.js","ui.js","fsrs.js","items.json"], CACHE = "lj-" + VERSION;
+const VERSION = "fbe3d6f7fefa", FILES = ["./","core.js","fonts/f1.woff2","fonts/f10.woff2","fonts/f2.woff2","fonts/f3.woff2","fonts/f4.woff2","fonts/f5.woff2","fonts/f6.woff2","fonts/f7.woff2","fonts/f8.woff2","fonts/f9.woff2","fonts/fonts.css","icon-180.png","icon-192.png","icon-512.png","manifest.webmanifest","sched.js","store.js","ui.js","fsrs.js","items.json"], CACHE = "lj-" + VERSION;
 /* Install only a whole version: each file is fetched with ?v=VERSION, so a CDN can't answer from a stale copy, and every
    script must carry this version's stamp. Otherwise the install fails, the old version stays, and the next visit retries. */
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(async c => {
