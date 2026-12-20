@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["core.js"] = "359395294d66";
+(self.LJ_V = self.LJ_V || {})["core.js"] = "f0d410ab0b31";
 /* Teaching engine: pure functions implementing docs/learning.md.
    No DOM, no clock reads, no Math.random: every function takes its inputs explicitly. */
 (function (G) {
@@ -431,6 +431,28 @@
       memo.set(key, ok); return ok;
     };
     return go(0, 0, 0);
+  };
+  /* Furigana (design.md, Furigana): a written form as segments { t } (kana and signs) and { t, r } (kanji with the reading above).
+     Kana in the form anchors the reading. A run of kanji is split kanji by kanji when known (kanji -> readings) allows exactly
+     one split; otherwise, as for 大人 (おとな), the run carries its reading whole. No segments when the reading doesn't fit. */
+  C.furigana = (form, reading, known = {}) => {
+    const runs = String(form).match(/[㐀-䶿一-鿿豈-﫿々〆]+|[^㐀-䶿一-鿿豈-﫿々〆]+/g) || [], R = String(reading), same = (x, y) => C.toHira(x) === C.toHira(y);
+    const fit = (i, at) => {
+      if (i === runs.length) return at === R.length ? [] : null;
+      const t = runs[i];
+      if (!KANJI.test(t)) { const rest = same(R.slice(at, at + t.length), t) && fit(i + 1, at + t.length); return rest ? [{ t }, ...rest] : null; }
+      for (let n = t.length; at + n <= R.length; n++) { const rest = fit(i + 1, at + n); if (rest) return [{ t, r: R.slice(at, at + n) }, ...rest]; }
+      return null;
+    };
+    const split = ({ t, r }) => {
+      const ks = [...t], all = [];
+      const go = (i, at, out) => { if (i === ks.length) { if (at === r.length) all.push(out); return; }
+        for (const x of known[ks[i]] || []) if (r.startsWith(x, at)) go(i + 1, at + x.length, [...out, { t: ks[i], r: x }]); };
+      if (ks.length > 1) go(0, 0, []);
+      return all.length === 1 ? all[0] : [{ t, r }];
+    };
+    const segs = fit(0, 0);
+    return segs ? segs.flatMap(g => g.r ? split(g) : [g]) : null;
   };
   C.matchAny = (a, forms, reads) => {
     for (const [fi, f] of forms.entries()) if (f === a || reads.some(r => C.mixMatch(a, f, r))) return fi === 0 ? 1 : 2;

@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["sched.js"] = "359395294d66";
+(self.LJ_V = self.LJ_V || {})["sched.js"] = "f0d410ab0b31";
 /* Scheduler: FSRS-6 via ts-fsrs, no learning steps, fuzz seeded from card id and review count (§6). */
 (function (G) {
   "use strict";

@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["ui.js"] = "359395294d66";
+(self.LJ_V = self.LJ_V || {})["ui.js"] = "f0d410ab0b31";
 /* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
 /* A mixed set of files (scripts from two versions) can't run. Online, clear the offline copy once and reload from the
    network; the service worker then installs a whole version. */
@@ -91,7 +91,7 @@ async function boot() {
     S.items = {}; S.list = [];
     for (const snap of itemSnaps) for (const d of snap.docs) { const it = { ...d.data(), id: d.id }; S.items[it.id] = it; S.list.push(it); }
     S.list.sort((a, b) => a.id < b.id ? -1 : 1);
-    S.cards = {}; for (const snap of cardSnaps) for (const d of snap.docs) S.cards[d.id] = JSON.parse(JSON.stringify(d.data()));
+    S.kanjiReadings = null; S.cards = {}; for (const snap of cardSnaps) for (const d of snap.docs) S.cards[d.id] = JSON.parse(JSON.stringify(d.data()));
     S.placements = new Set(places.docs.map(d => d.id));
     // items marked known in the content (Mark said he knows them): enter them into Review once, rated Easy, as a right placement is
     for (const it of S.list) if (it.known && !cardsOf(it.id).length) for (const sk of Core.skillsOf(it)) {
@@ -136,11 +136,21 @@ const display = it => it.pos === "number" ? it.en : it.jp;
 const meaning = it => it.pos === "number" ? it.meanings[0].charAt(0).toUpperCase() + it.meanings[0].slice(1) : it.en;
 const face = (jp, cls = "") => { const n = [...jp].length; return `<div lang="ja" class="big ${n === 1 ? "l" : n < 5 ? "m" : ""} ${cls}">${esc(jp)}</div>`; };
 // the level bar fills with strength (learning.md §2 Item level), so items at the same level still rank by how well they're known
+const hasRuby = it => (it.kind === "word" || it.kind === "phrase") && it.pos !== "number" && Core.hasKanji(it.jp);
+const faceRuby = it => hasRuby(it) ? face(it.jp).replace(esc(it.jp) + "</div>", ruby(it) + "</div>") : face(display(it));
 const bar = f => `<span class="bar" aria-hidden="true"><i style="width:${Math.round(f * 100)}%"></i></span>`;
 const nav = cur => `<nav aria-label="Main">${[["learn", "Learn", I.learn], ["lookup", "Look up", I.find]].map(([v, n, i]) => `<button data-a="nav" data-v="${v}" ${cur === v ? 'aria-current="page"' : ""}>${i}${n}</button>`).join("")}</nav>`;
 const reading = it => isKanji(it) ? it.readings.join("・") : !Core.isKanaKind(it.kind) && it.readings[0] !== Core.stripEnd(it.forms[0]) ? it.readings[0] : "";
+/* An item's Japanese with furigana above its kanji, for looking things up; never in a quiz, where it would give the answer. */
+const kanjiReadings = () => { const m = {}; for (const i of S.list) if (isKanji(i)) m[i.jp] = i.readings; return m; };
+const ruby = it => {
+  if (Core.isKanaKind(it.kind) || isKanji(it) || it.pos === "number" || !Core.hasKanji(it.jp)) return esc(display(it));
+  const known = S.kanjiReadings || (S.kanjiReadings = kanjiReadings());
+  const parts = it.chunks ? it.chunks.map((c, i) => [c, it.chunkKana[i]]) : [[it.jp, it.readings[0]]];
+  return parts.map(([t, k]) => (Core.furigana(t, k, known) || [Core.hasKanji(t) ? { t, r: k } : { t }]).map(g => g.r ? `<ruby>${esc(g.t)}<rt>${esc(g.r)}</rt></ruby>` : esc(g.t)).join("")).join("");
+};
 const subline = it => Core.isKanaKind(it.kind) ? it.romaji[0] + ", " + KIND[it.kind][0].toLowerCase() : isKanji(it) ? it.readings.join("・") + " · " + it.en : it.pos === "number" ? it.readings[0] : it.en;
-const row = it => `<button class="row ${it.kind}" data-a="item" data-v="${esc(it.id)}"><span><b lang="ja">${esc(display(it))}</b><span class="mute sm">${esc(subline(it))}</span></span><span role="img" aria-label="${Core.LEVELS[levelOf(it.id)]}">${bar(strengthOf(it.id))}</span></button>`;
+const row = it => `<button class="row ${it.kind}" data-a="item" data-v="${esc(it.id)}"><span><b lang="ja">${ruby(it)}</b><span class="mute sm">${esc(subline(it))}</span></span><span role="img" aria-label="${Core.LEVELS[levelOf(it.id)]}">${bar(strengthOf(it.id))}</span></button>`;
 
 /* ---------- Learn ---------- */
 const MODES = { mixed: "Mixed", review: "Review", new: "New", recall: "Recall" };
@@ -302,7 +312,7 @@ function itemSheet(it) {
   const placed = S.placements.has(it.id), allReview = cs.length && cs.every(c => c.state === "review");
   const skills = Core.skillsOf(it).filter(s => s !== "h" || S.voice).map(s => `<span>${it.kind === "grammar" ? { s: "Use", r: "Meaning" }[s] : Core.SKILL_NAME[s]}: <b>${esc(describeCard(S.cards[Core.cardId(it.id, s)]))}</b></span>`).join("");
   return `<div class="shead">${l ? `<button class="ib" data-a="step" data-v="-1" aria-label="Previous" ${n ? "" : "disabled"}>${I.prev}</button><button class="ib" data-a="step" data-v="1" aria-label="Next" ${n < l.length - 1 ? "" : "disabled"}>${I.next}</button>` : '<span class="ib"></span>'}<h2 class="hue" style="flex:1;text-align:center;${l ? "padding-right:44px" : ""}">${esc(KIND[it.kind][0].replace(/s$/, ""))}</h2><button class="ib" data-a="close" aria-label="Close">${I.x}</button></div>
-  ${it.kind === "grammar" ? `<div class="face grammar">${grammarCard(it)}</div>` : `<div class="face">${face(display(it))}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(meaning(it))}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>`}
+  ${it.kind === "grammar" ? `<div class="face grammar">${grammarCard(it)}</div>` : `<div class="face">${faceRuby(it)}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) && !hasRuby(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(meaning(it))}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>`}
   ${isKanji(it) ? examples(it) : ""}
   ${it.gen ? (() => { const ex = [1, 2, 3].map(k => Core.instance(it, Core.hash(it.id + k))); return `<div class="sect"><h3>How it works</h3><p class="sm" lang="ja">${esc(it.hint)}</p><dl class="parts" style="margin-top:8px">${ex.map(e => `<div><dt lang="ja">${esc(e.jp)}<small>${esc(e.readings[0])}</small></dt><dd>${esc(e.en)}</dd></div>`).join("")}</dl><p class="sm mute" style="margin-top:8px">Each question uses a new number.</p></div>`; })() : ""}
   ${it.frame ? (() => { const wf = jp => S.list.find(o => o.kind === "word" && o.jp === jp), ex = [1, 2, 3].map(k => Core.frameInstance(it, Core.hash(it.id + k), frameNouns(it), wf));
@@ -325,7 +335,7 @@ function covers(k) {
 }
 function examples(it) {
   const ex = S.list.filter(o => (o.kind === "word" || o.kind === "phrase") && o.forms[0].includes(it.jp)).slice(0, 4);
-  return ex.length ? `<div class="sect"><h3>Used in</h3><div class="chips">${ex.map(o => `<button class="chip" data-a="swap" data-v="${esc(o.id)}"><span lang="ja">${esc(o.jp)}</span><small>${esc(o.en)}</small></button>`).join("")}</div></div>` : "";
+  return ex.length ? `<div class="sect"><h3>Used in</h3><div class="chips">${ex.map(o => `<button class="chip" data-a="swap" data-v="${esc(o.id)}"><span lang="ja">${ruby(o)}</span><small>${esc(o.en)}</small></button>`).join("")}</div></div>` : "";
 }
 function setupSheet(k) {
   const s = S.set, c = covers(k), list = c[s.cover][1], kana = Core.isKanaKind(k);
