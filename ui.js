@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["ui.js"] = "acd9ebbf4826";
+(self.LJ_V = self.LJ_V || {})["ui.js"] = "359395294d66";
 /* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
 /* A mixed set of files (scripts from two versions) can't run. Online, clear the offline copy once and reload from the
    network; the service worker then installs a whole version. */
