@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["ui.js"] = "f971f7da28c8";
+(self.LJ_V = self.LJ_V || {})["ui.js"] = "ff6ee232824a";
 /* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
 /* A mixed set of files (scripts from two versions) can't run. Online, clear the offline copy once and reload from the
    network; the service worker then installs a whole version. */
@@ -309,7 +309,7 @@ function itemSheet(it) {
   const placed = S.placements.has(it.id), allReview = cs.length && cs.every(c => c.state === "review");
   const skills = Core.skillsOf(it).filter(s => s !== "h" || S.voice).map(s => `<span>${skillName(it, s)}: <b>${esc(describeCard(S.cards[Core.cardId(it.id, s)]))}</b></span>`).join("");
   return `<div class="shead">${l ? `<button class="ib" data-a="step" data-v="-1" aria-label="Previous" ${n ? "" : "disabled"}>${I.prev}</button><button class="ib" data-a="step" data-v="1" aria-label="Next" ${n < l.length - 1 ? "" : "disabled"}>${I.next}</button>` : '<span class="ib"></span>'}<h2 class="hue" style="flex:1;text-align:center;${l ? "padding-right:44px" : ""}">${esc(KIND[it.kind][0].replace(/s$/, ""))}</h2><button class="ib" data-a="close" aria-label="Close">${I.x}</button></div>
-  ${it.kind === "grammar" ? `<div class="face grammar">${grammarCard(it)}</div>` : `<div class="face">${faceRuby(it)}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) && !hasRuby(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(meaning(it))}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${hearBtn(it)}</div>`}
+  ${it.kind === "grammar" ? `<div class="face grammar">${grammarCard(it)}</div>` : `<div class="face">${faceRuby(it)}${k ? `<strong>${esc(it.romaji[0])}</strong>` : `${reading(it) && !hasRuby(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<strong>${esc(meaning(it))}</strong>${isKanji(it) ? "" : `<p class="mute">${esc(it.romaji[0])}</p>`}`}${it.kind === "word" && it.hint ? `<p class="sm tip" lang="ja">${esc(it.hint)}</p>` : ""}${hearBtn(it)}</div>`}
   ${isKanji(it) ? examples(it) : ""}
   ${isRule(it) ? `<div class="sect"><h3>How it works</h3><p class="sm rule" lang="ja">${esc(it.hint)}</p>${soundTable(it)}<p class="sm mute" style="margin-top:8px">Coloured sounds change. Underlined: you had it right last time.</p></div>` : it.gen && !it.retired ? (() => { const ex = [1, 2, 3].map(k => Core.instance(it, Core.hash(it.id + k))); return `<div class="sect"><h3>How it works</h3><p class="sm" lang="ja">${esc(it.hint)}</p><dl class="parts" style="margin-top:8px">${ex.map(e => `<div><dt lang="ja">${esc(e.jp)}<small>${esc(e.readings[0])}</small></dt><dd>${esc(e.en)}</dd></div>`).join("")}</dl><p class="sm mute" style="margin-top:8px">Each question uses a new number.</p></div>`; })() : ""}
   ${it.frame ? (() => { const wf = jp => S.list.find(o => o.kind === "word" && o.jp === jp), ex = [1, 2, 3].map(k => Core.frameInstance(it, Core.hash(it.id + k), frameNouns(it), wf));
@@ -482,7 +482,7 @@ function answerLine(it) {
   if (isKanji(it)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is read <span lang="ja">${esc(it.readings.join("・"))}</span></p><p>${esc(it.en)}</p>`;
   if (Core.isKanaKind(it.kind)) return `<p style="font-size:20px;font-weight:600"><span lang="ja">${esc(it.jp)}</span> is “${esc(it.romaji[0])}”</p>`;
   if (it.pos === "number") return `<p style="font-size:20px;font-weight:600" lang="ja">${esc(it.readings[0])}</p><p>${esc(it.romaji[0])} · ${esc(it.en)}</p>`;
-  return `<p style="font-size:20px;font-weight:600" lang="ja">${esc(it.forms[0])}</p>${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<p>${esc(it.romaji[0])} · ${esc(it.en)}</p>`;
+  return `<p style="font-size:20px;font-weight:600" lang="ja">${esc(it.forms[0])}</p>${reading(it) ? `<p class="mute" lang="ja">${esc(reading(it))}</p>` : ""}<p>${esc(it.romaji[0])} · ${esc(it.en)}</p>${it.kind === "word" && it.hint ? `<p class="sm mute tip" lang="ja">${esc(it.hint)}</p>` : ""}`;
 }
 function whatItIs(o) { if (o.kind === "grammar") return `<span lang="ja">${esc(o.jp)}</span> marks ${esc(o.en)}.`; if (isKanji(o)) return `<span lang="ja">${esc(o.readings[0])}</span> is the reading of <span lang="ja">${esc(o.jp)}</span> (${esc(o.en)}).`; return Core.isKanaKind(o.kind) ? `<span lang="ja">${esc(o.jp)}</span> is “${esc(o.romaji[0])}”.` : `<span lang="ja">${esc(Core.stripEnd(o.forms[0]))}</span> means “${esc(Core.stripEnd(o.en))}”.`; }
 function align(a, b) {
