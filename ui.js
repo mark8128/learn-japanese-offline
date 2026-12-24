@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["ui.js"] = "ff6ee232824a";
+(self.LJ_V = self.LJ_V || {})["ui.js"] = "2ee72fea6f4f";
 /* Screens, storage and speech. Teaching rules live in core.js; see docs/design.md and docs/learning.md. */
 /* A mixed set of files (scripts from two versions) can't run. Online, clear the offline copy once and reload from the
    network; the service worker then installs a whole version. */
@@ -379,14 +379,14 @@ function promptHtml(it, skill, q, done) {
   if (skill === "h") return `<button class="play" data-a="hear" data-v="${esc(it.id)}" aria-label="Play the sound">${I.snd}<span hidden>Hear it</span></button>`;
   if (isKanji(it)) return face(it.jp) + (done ? `<p class="rd" lang="ja">${esc(reading(it))}</p>` : "");
   if (it.form && it.word) return skill === "r" ? `<div class="big" lang="ja">${formRuby(it)}${it.after ? `<span class="mute">${esc(it.after)}</span>` : ""}</div>`
-    : `<div class="big">${esc(it.goal)}</div><p class="mute"><span lang="ja">${esc(it.word.jp)}${it.word.kana !== it.word.jp ? ` (${esc(it.word.kana)})` : ""}</span> · ${esc(it.word.en.toLowerCase())}</p>${it.after ? `<p class="frame" lang="ja">${done ? formRuby(it) : '<span class="gap" aria-label="blank"></span>'}${esc(it.after)}</p>` : ""}`;
+    : `<div class="big">${esc(it.goal)}</div><p class="mute"><span lang="ja">${rubyOf(it.word.jp, it.word.kana)}</span> · ${esc(it.word.en.toLowerCase())}</p>${it.after ? `<p class="frame" lang="ja">${done ? formRuby(it) : '<span class="gap" aria-label="blank"></span>'}${esc(it.after)}</p>` : ""}`;
   if (it.kind === "grammar" && it.chunks) return `<div class="big">${esc(it.en)}</div>${sentence(it, skill === "r" || done ? "mark" : "gap")}`;
-  if (skill === "r") return face(it.jp) + (reading(it) ? `<p class="rd" lang="ja">${esc(reading(it))}</p>` : "");
+  if (skill === "r") return hasRuby(it) ? faceRuby(it) : face(display(it));
   if (k) return `<div class="big m">${esc(it.romaji[0])}</div>`;
   if (it.gen === "sound") return `${face(it.jp)}<p class="mute">${esc(it.en)}</p>`;
   let h = `<div class="big">${esc(it.en)}</div>`;
   if (q.format === "cued") {
-    if (q.blank != null) h += `<p class="frame" lang="ja">${it.chunks.map((c, i) => i !== q.blank ? esc(c) : done ? `<b style="color:var(--h)">${esc(c)}</b>` : '<span class="gap" aria-label="blank"></span>').join("")}</p>`;
+    if (q.blank != null) h += `<p class="frame" lang="ja">${it.chunks.map((c, i) => i !== q.blank ? chunkRuby(it, i) : done ? `<b style="color:var(--h)">${esc(c)}</b>` : '<span class="gap" aria-label="blank"></span>').join("")}</p>`;
     else h += `<div class="cue" lang="ja" aria-label="Starts with ${esc(q.cue)}, ${q.boxes + 1} kana"><span class="given">${esc(q.cue)}</span>${"<span></span>".repeat(q.boxes)}</div>`;
   }
   return h;
@@ -394,7 +394,7 @@ function promptHtml(it, skill, q, done) {
 const optLabel = (o, skill) => {
   if (typeof o === "string") return `<span ${/[ぁ-ヺ]/.test(o) ? 'lang="ja"' : ""}>${esc(o)}</span>`;
   const t = Core.optionText(o, skill);
-  if (skill === "s" && !Core.isKanaKind(o.kind) && Core.hasKanji(t)) return `<span><span lang="ja">${esc(t)}</span><small lang="ja">${esc(Core.stripEnd(o.readings[0]))}</small></span>`;
+  if (skill === "s" && !Core.isKanaKind(o.kind) && Core.hasKanji(t)) return `<span lang="ja">${o.chunks ? o.chunks.map((c, i) => chunkRuby(o, i)).join("").replace(/[。、？！]$/, "") : rubyOf(t, Core.stripEnd(o.readings[0]))}</span>`;
   return `<span ${skill === "s" || isKanji(o) ? 'lang="ja"' : ""}>${esc(t)}</span>`;
 };
 /* A wrong phrase, part by part (learning.md §4 Parts): the sentence with the wrong parts marked, then one line per wrong
@@ -415,6 +415,9 @@ function partsView(it, parts) {
   return `<p class="frame sm" lang="ja">${it.chunks.map((c, i) => { const p = parts[i]; return p.ok ? esc(c) : `<b class="${p.near ? "pnear" : "pbad"}">${esc(c)}</b>`; }).join("")}</p>
     <ul class="pwhy">${bad.map(p => `<li><b lang="ja" class="${p.near ? "pnear" : "pbad"}">${esc(it.chunks[p.i])}</b> ${p.typed ? `<span class="mute">not</span> <span lang="ja">${esc(p.typed)}</span>` : ""} <span class="w mute" lang="ja">${esc(why(p))}</span></li>`).join("")}</ul>`;
 }
+/* Japanese with its reading above each kanji. In a quiz the readings stay hidden until Mark asks for them (design.md, Furigana). */
+const rubyOf = (t, k) => (Core.furigana(t, k, S.kanjiReadings || (S.kanjiReadings = kanjiReadings())) || [Core.hasKanji(t) ? { t, r: k } : { t }]).map(g => g.r ? `<ruby>${esc(g.t)}<rt>${esc(g.r)}</rt></ruby>` : esc(g.t)).join("");
+const chunkRuby = (it, i) => it.chunkKana ? rubyOf(it.chunks[i], it.chunkKana[i]) : esc(it.chunks[i]);
 /* A built form with furigana, e.g. 行きます. */
 const formRuby = it => (Core.furigana(it.jp, it.readings[0], S.kanjiReadings || (S.kanjiReadings = kanjiReadings())) || [{ t: it.jp }]).map(g => g.r ? `<ruby>${esc(g.t)}<rt>${esc(g.r)}</rt></ruby>` : esc(g.t)).join("");
 /* A form explained (learning.md §2, Forms): the rule, then each of its cases on a real word, his own words first. */
@@ -474,7 +477,7 @@ function grammarCard(g) {
     <p class="tip sm" lang="ja">${esc(g.hint)}</p><dl class="parts">${exs}</dl><p class="tip sm mute" lang="ja">${esc(g.contrast)}</p>`;
 }
 /* A grammar question's sentence: the particle shown as a gap, or marked in the grammar colour. */
-const sentence = (it, how) => `<p class="frame" lang="ja">${it.chunks.map((c, i) => i !== it.blankAt ? esc(c) : how === "gap" ? '<span class="gap" aria-label="blank"></span>' : `<b style="color:var(--h)">${esc(c)}</b>`).join("")}</p>`;
+const sentence = (it, how) => `<p class="frame" lang="ja">${it.chunks.map((c, i) => i !== it.blankAt ? chunkRuby(it, i) : how === "gap" ? '<span class="gap" aria-label="blank"></span>' : `<b style="color:var(--h)">${esc(c)}</b>`).join("")}</p>`;
 function answerLine(it) {
   if (it.form && it.word) return `${it.after ? "" : `<p style="font-size:22px;font-weight:600" lang="ja">${formRuby(it)}</p>`}<p>${esc(it.romaji[0])} · ${esc(it.goal)}</p><p class="sm mute tip" lang="ja">${esc(it.why)}</p>`;
   if (it.gen === "sound" && it.segs) return `<p style="font-size:22px;font-weight:600" lang="ja">${it.segs.map((g, i) => i === it.segs.length - 1 && g.kc.k !== "plain" ? `<b style="color:var(--h)">${esc(g.kana)}</b>` : esc(g.kana)).join("")}</p><p>${esc(it.romaji[0])}</p><p class="sm mute tip" lang="ja">${soundWhy(it.segs[it.segs.length - 1])}</p>`;
@@ -564,7 +567,10 @@ function quizView() {
     body = `<div class="under">${under}</div><form class="field" data-f="check" novalidate><input id="ans" ${romaji ? 'lang="en" placeholder="Type the sound in letters"' : 'lang="ja" placeholder="Type in Japanese"'} value="${esc(val)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="${done ? "next" : "done"}" aria-label="Your answer"><button class="btn" type="submit" ${done || val.trim() ? "" : "disabled"}>${done ? "Continue" : "Check"}</button></form>`;
     typing = true;
   }
-  return top + `<div class="qmid ${it.kind} ${typing ? "typing" : ""} ${typing && done ? "done" : ""}"><div class="stage">${stage}</div>${body}</div>${slot ? `<div class="slot">${slot}</div>` : ""}`;
+  // readings over kanji: hidden until asked for, shown once answered; a kanji question is about the reading, so it has none
+  const furi = !done && !isKanji(it) && /<rt>/.test(stage + body);
+  if (furi) stage = stage.replace(/(<\/h1>[\s\S]*?)(<div role="status">|$)/, `$1<button class="peek" data-a="peek" aria-pressed="${!!s.peek}">${s.peek ? "Hide readings" : "Show readings"}</button>$2`);
+  return top + `<div class="qmid ${it.kind} ${typing ? "typing" : ""} ${typing && done ? "done" : ""} ${furi && !s.peek ? "furi-off" : ""}"><div class="stage">${stage}</div>${body}</div>${slot ? `<div class="slot">${slot}</div>` : ""}`;
 }
 function endView() {
   const q = S.quiz, firsts = new Map();
@@ -699,6 +705,7 @@ const A = {
   pick(v) { const q = S.quiz, s = q.steps[q.n], it = stepItem(s); if (s.res) return;
     const outcome = v === "" ? "shown" : v === it.id ? "exact" : "wrong";
     record(s, outcome, { pick: v || null, other: v && v !== it.id && v[0] !== "~" ? v : null }); repaintQuiz("[data-a=next]"); },
+  peek() { const s = S.quiz.steps[S.quiz.n]; if (s.res) return; s.peek = !s.peek; repaintQuiz($("#ans") ? "#ans" : "[data-a=peek]"); },
   showme() { const s = S.quiz.steps[S.quiz.n]; if (s.res) return; record(s, "shown", { typed: null }); repaintQuiz(); },
   undo() { undo(); repaintQuiz(".opt:not([disabled])"); },
   report() { const q = S.quiz, s = q.steps[q.n]; s.res.reported = true; const a = q.doc.answers[s.res.ansIndex]; if (a) { a.report = true; save("sessions/" + q.id, q.doc); } repaintQuiz(); },

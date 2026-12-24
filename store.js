@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["store.js"] = "ff6ee232824a";
+(self.LJ_V = self.LJ_V || {})["store.js"] = "2ee72fea6f4f";
 /* Progress storage (docs/learning.md §9). Every document lives in this device's localStorage, so the app
    works offline. Once a GitHub token is set, changes upload to the private progress repo by themselves:
    a while after the last answer, when the app is hidden, and when the connection returns.

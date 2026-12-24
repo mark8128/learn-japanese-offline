@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["run.js"] = "ff6ee232824a";
+(self.LJ_V = self.LJ_V || {})["run.js"] = "2ee72fea6f4f";
 /* Running a session: which question each step shows, and what an answer does to the cards. No screens and no storage here, so
    tests can put a simulated learner through months of it (app/test/learner.test.js). ui.js draws it; core.js holds the rules.
    S is the shared state (items, list, cards, placements, quiz, F); env supplies today(), now(), audio(), save(path, data),
@@ -152,7 +152,7 @@ function record(step, outcome, extra) {
   }
   const ans = { step: q.n, t: now, card: step.card, skill, rung: step.q.rung, format: step.q.format, options: step.q.options || null, pick: extra.pick, typed: extra.typed,
     norm: extra.norm, outcome, err: extra.err || [], ...(extra.parts ? { wrongParts: extra.parts.filter(p => !p.ok).map(p => ({ i: p.i, typed: p.typed, err: p.err })) } : {}), other: extra.other || null, reason: extra.reason || null, ms: Date.now() - (step.shownAt || Date.now()),
-    first: out.rated, rating: out.rating, move: out.move, before: snapshot(before), after: snapshot(card), R, place: !!step.place, quiet: S.quiet, ...(it.inst ? { inst: { jp: it.jp, ans: it.ans } } : {}) };
+    first: out.rated, rating: out.rating, move: out.move, before: snapshot(before), after: snapshot(card), R, place: !!step.place, quiet: S.quiet, peek: !!step.peek, ...(it.inst ? { inst: { jp: it.jp, ans: it.ans } } : {}) };
   q.doc.answers.push(ans); env.save("sessions/" + q.id, q.doc);
   step.res = { outcome, res, ...extra, before, ansIndex: q.doc.answers.length - 1, inserted: [] };
   // requeue misses and near misses; keep new items until right twice

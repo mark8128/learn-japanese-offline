@@ -1,4 +1,4 @@
-(self.LJ_V = self.LJ_V || {})["fsrs.js"] = "ff6ee232824a";
+(self.LJ_V = self.LJ_V || {})["fsrs.js"] = "2ee72fea6f4f";
 (function (global, factory) {
   typeof exports === 'object' && typeof module !== 'undefined' ? factory(exports) :
   typeof define === 'function' && define.amd ? define(['exports'], factory) :
